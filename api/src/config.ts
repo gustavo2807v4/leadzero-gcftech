@@ -11,6 +11,7 @@ const allowed = (process.env.ALLOWED_NUMBERS ?? '')
 
 export const config = {
   port: Number(process.env.PORT) || 3000,
+  databaseUrl: required('DATABASE_URL'),
   aiApiKey: required('AI_API_KEY'),
   aiBaseUrl: required('AI_BASE_URL').replace(/\/+$/, ''),
   aiModel: required('AI_MODEL'),
@@ -18,6 +19,8 @@ export const config = {
   evolutionUrl: required('EVOLUTION_URL').replace(/\/+$/, ''),
   evolutionInstance: required('EVOLUTION_INSTANCE'),
   evolutionApiKey: required('EVOLUTION_API_KEY'),
+  /** Quanto tempo a IA fica calada depois da última mensagem de uma pessoa da equipe. */
+  humanPauseMs: (Number(process.env.HUMAN_PAUSE_HOURS) || 12) * 3_600_000,
 };
 
 /** Vazio = ninguém (padrão seguro). "*" = todos. */

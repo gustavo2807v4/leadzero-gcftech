@@ -1,0 +1,39 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// Uma conversa por telefone. humanUntil no futuro = IA pausada.
+model Conversation {
+  id         Int       @id @default(autoincrement())
+  phone      String    @unique
+  name       String?
+  humanUntil DateTime? @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
+  messages   Message[]
+}
+
+model Message {
+  id             Int          @id @default(autoincrement())
+  conversationId Int
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  /// Id da mensagem no WhatsApp: barra duplicatas e reconhece o eco do próprio bot.
+  waId           String       @unique
+  author         Author
+  text           String
+  sentAt         DateTime     @db.Timestamptz(3)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+
+  @@index([conversationId, id])
+}
+
+enum Author {
+  CUSTOMER
+  AI
+  HUMAN
+}

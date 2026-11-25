@@ -1,49 +1,142 @@
 import Fastify from 'fastify';
-import { config, isAllowed } from './config.js';
-import { parseItem, sendText, type WebhookBody } from './evolution.js';
 import { askAI, type ChatMessage } from './ai.js';
+import { config, isAllowed } from './config.js';
+import * as db from './db.js';
+import { findPhoneByLid, parseItem, sendText, type Incoming, type WebhookBody } from './evolution.js';
 import { SYSTEM_PROMPT } from './prompt.js';
 
-const MAX_HISTORY = 20;
-const MAX_AGE_SECONDS = 120;
-const MAX_SEEN = 1000;
+const MAX_AGE_MS = 120_000;
 
-// TEMPORÁRIO: histórico em memória até entrar o Postgres/Prisma.
-// Some a cada reinício, inclusive nos hot reloads do tsx watch.
-const histories = new Map<string, ChatMessage[]>();
+/** Uma resposta por vez por número, para manter a ordem da conversa. */
 const queues = new Map<string, Promise<void>>();
-const seen = new Set<string>();
+/** Envios em andamento, para não confundir o eco do bot com uma pessoa respondendo. */
+const sending = new Map<string, Promise<unknown>>();
+/** Última mensagem do cliente já considerada numa resposta, por conversa. */
+const answered = new Map<number, number>();
 
 // Nunca logar o body do webhook: ele traz a apikey da Evolution e dados do cliente.
 const app = Fastify({ logger: true, bodyLimit: 5 * 1024 * 1024 });
 const mask = (number: string) => `***${number.slice(-4)}`;
 
-async function reply(number: string, text: string): Promise<void> {
-  const history = histories.get(number) ?? [];
-  const user: ChatMessage = { role: 'user', content: text };
+function logError(number: string | null, err: unknown, msg: string): void {
+  const e = err as { name?: string; code?: string; message?: string } | null;
+  // Erros do banco podem trazer os dados da consulta: deles, só nome e código vão para o log.
+  const own = ['Error', 'TypeError', 'TimeoutError'].includes(e?.name ?? '');
+  const reason = own ? (e?.message ?? '').slice(0, 120) : `${e?.name ?? 'erro'} ${e?.code ?? ''}`.trim();
+  app.log.error({ to: number && mask(number), reason }, msg);
+}
+
+/** Monta o histórico deixando por último o que o cliente disse e ainda não foi respondido. */
+async function buildChat(conversationId: number): Promise<{ chat: ChatMessage[]; lastId: number } | null> {
+  const rows = await db.getHistory(conversationId);
+  const lastHuman = rows.findLast((r) => r.author === 'HUMAN')?.id ?? 0;
+  const lastAI = rows.findLast((r) => r.author === 'AI')?.id ?? 0;
+  const base = Math.max(answered.get(conversationId) ?? lastAI, lastHuman);
+  const isPending = (r: (typeof rows)[number]) => r.author === 'CUSTOMER' && r.id > base;
+  const pending = rows.filter(isPending);
+  if (!pending.length) return null;
+  const ordered = [...rows.filter((r) => !isPending(r)), ...pending];
+  return {
+    // Para a IA, o que a equipe escreveu também é "assistant".
+    chat: ordered.map((r) => ({ role: r.author === 'CUSTOMER' ? 'user' : 'assistant', content: r.text })),
+    lastId: pending.at(-1)!.id,
+  };
+}
+
+async function reply(number: string, conversationId: number): Promise<void> {
+  if (await db.isHumanMode(conversationId)) {
+    app.log.info({ to: mask(number) }, 'modo humano: IA em silêncio');
+    return;
+  }
+  const pending = await buildChat(conversationId);
+  // Várias mensagens seguidas: a resposta anterior já cobriu esta.
+  if (!pending) return;
+
   const startedAt = Date.now();
-  const answer = await askAI([{ role: 'system', content: SYSTEM_PROMPT }, ...history, user]);
+  const answer = await askAI([{ role: 'system', content: SYSTEM_PROMPT }, ...pending.chat]);
   const aiMs = Date.now() - startedAt;
-  await sendText(number, answer);
-  const assistant: ChatMessage = { role: 'assistant', content: answer };
-  histories.set(number, [...history, user, assistant].slice(-MAX_HISTORY));
+
+  // Alguém pode ter assumido enquanto a IA pensava.
+  if (await db.isHumanMode(conversationId)) {
+    app.log.info({ to: mask(number) }, 'modo humano: resposta descartada');
+    return;
+  }
+  const send = sendText(number, answer).then((waId) =>
+    db.saveMessage(conversationId, { waId, author: 'AI', text: answer, sentAt: new Date() }),
+  );
+  sending.set(number, send);
+  try {
+    await send;
+  } finally {
+    sending.delete(number);
+  }
+  answered.set(conversationId, pending.lastId);
   app.log.info({ to: mask(number), aiMs, chars: answer.length }, 'resposta enviada');
 }
 
-/** Uma mensagem por vez por número, para manter a ordem da conversa. */
-function enqueue(number: string, text: string): void {
+function enqueue(number: string, conversationId: number): void {
   const next = (queues.get(number) ?? Promise.resolve())
-    .then(() => reply(number, text))
-    .catch((err: unknown) => {
-      app.log.error({ to: mask(number), reason: err instanceof Error ? err.message : String(err) }, 'falha ao responder');
-    });
+    .then(() => reply(number, conversationId))
+    .catch((err: unknown) => logError(number, err, 'falha ao responder'));
   queues.set(number, next);
   void next.then(() => {
     if (queues.get(number) === next) queues.delete(number);
   });
 }
 
-app.get('/health', async () => ({ ok: true }));
+/** Mensagem que saiu do nosso número sem ser o bot: uma pessoa da equipe assumiu. */
+async function handleTeam(number: string, msg: Incoming, sentAt: Date): Promise<void> {
+  await sending.get(number)?.catch(() => {});
+  const conversationId = await db.getConversation(number);
+  const command = msg.text.toLowerCase();
+
+  if (msg.isText && (command === '#ia' || command === '#humano')) {
+    // Comando antigo, reentregue numa reconexão, não pode mudar o estado atual.
+    if (Date.now() - sentAt.getTime() > MAX_AGE_MS) return;
+    await (command === '#ia' ? db.resumeAI(conversationId) : db.pauseForever(conversationId));
+    app.log.info({ to: mask(number), command }, 'comando da equipe');
+    return;
+  }
+  // Se já está gravada, é eco do bot ou reenvio do webhook.
+  const isNew = await db.saveMessage(conversationId, { waId: msg.id, author: 'HUMAN', text: msg.text, sentAt });
+  if (!isNew) return;
+  await db.pauseUntil(conversationId, new Date(sentAt.getTime() + config.humanPauseMs));
+  app.log.info({ to: mask(number) }, 'modo humano ativado');
+}
+
+async function handleCustomer(number: string, msg: Incoming, sentAt: Date): Promise<void> {
+  const conversationId = await db.getConversation(number, msg.name);
+  const isNew = await db.saveMessage(conversationId, { waId: msg.id, author: 'CUSTOMER', text: msg.text, sentAt });
+  if (!isNew) return;
+  app.log.info({ from: mask(number), chars: msg.text.length }, 'mensagem recebida');
+  // Mídia e mensagens acumuladas enquanto o serviço esteve fora entram no histórico, sem resposta.
+  if (!msg.isText || Date.now() - sentAt.getTime() > MAX_AGE_MS) return;
+  enqueue(number, conversationId);
+}
+
+async function handle(msg: Incoming): Promise<void> {
+  const number = msg.number ?? (await findPhoneByLid(msg.jid));
+  if (!number) {
+    app.log.warn({ fromMe: msg.fromMe, reason: 'lid-sem-telefone' }, 'ignorada');
+    return;
+  }
+  // Fora da lista, nada é gravado.
+  if (!isAllowed(number)) {
+    app.log.info({ from: mask(number), reason: 'fora-da-lista' }, 'ignorada');
+    return;
+  }
+  const sentAt = msg.timestamp ? new Date(msg.timestamp * 1000) : new Date(0);
+  await (msg.fromMe ? handleTeam(number, msg, sentAt) : handleCustomer(number, msg, sentAt));
+}
+
+app.get('/health', async (_req, res) => {
+  try {
+    await db.pingDb();
+    return { ok: true };
+  } catch {
+    return res.code(503).send({ ok: false });
+  }
+});
 
 app.post<{ Body: WebhookBody | null }>('/webhook', async (req) => {
   const body = req.body;
@@ -51,36 +144,25 @@ app.post<{ Body: WebhookBody | null }>('/webhook', async (req) => {
   if (event !== 'messages.upsert' || body?.instance !== config.evolutionInstance || !body.data) {
     return { ignored: true };
   }
-
   for (const item of Array.isArray(body.data) ? body.data : [body.data]) {
-    const msg = parseItem(item);
-    if (!msg.ok) {
-      app.log.info({ reason: msg.reason }, 'ignorada');
+    const parsed = parseItem(item);
+    if (!parsed.ok) {
+      app.log.info({ reason: parsed.reason }, 'ignorada');
       continue;
     }
-    const from = mask(msg.number);
-    if (!isAllowed(msg.number)) {
-      app.log.info({ from, reason: 'fora-da-lista' }, 'ignorada');
-      continue;
+    try {
+      await handle(parsed.msg);
+    } catch (err) {
+      // Sem gravar não dá para responder com segurança: o erro 500 faz a Evolution tentar de novo.
+      logError(parsed.msg.number, err, 'falha ao processar');
+      throw Object.assign(new Error('falha ao processar'), { statusCode: 500 });
     }
-    // Não responder mensagens acumuladas enquanto o serviço esteve fora.
-    if (Date.now() / 1000 - msg.timestamp > MAX_AGE_SECONDS) {
-      app.log.info({ from, reason: 'antiga' }, 'ignorada');
-      continue;
-    }
-    // A Evolution pode repetir o webhook quando acha que falhou.
-    if (seen.has(msg.id)) {
-      app.log.info({ from, reason: 'duplicada' }, 'ignorada');
-      continue;
-    }
-    seen.add(msg.id);
-    if (seen.size > MAX_SEEN) seen.delete(seen.values().next().value!);
-
-    app.log.info({ from, chars: msg.text.length }, 'mensagem recebida');
-    enqueue(msg.number, msg.text);
   }
   // Responde já: a IA roda em segundo plano e não segura o webhook.
   return { ok: true };
 });
+
+app.addHook('onClose', () => db.closeDb());
+for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => void app.close());
 
 await app.listen({ host: '0.0.0.0', port: config.port });

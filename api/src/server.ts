@@ -1,7 +1,7 @@
 import Fastify from 'fastify';
 import { config, isAllowed } from './config.js';
 import { parseItem, sendText, type WebhookBody } from './evolution.js';
-import { askAI, type ChatMessage } from './groq.js';
+import { askAI, type ChatMessage } from './ai.js';
 import { SYSTEM_PROMPT } from './prompt.js';
 
 const MAX_HISTORY = 20;

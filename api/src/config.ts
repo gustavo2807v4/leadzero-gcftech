@@ -11,9 +11,10 @@ const allowed = (process.env.ALLOWED_NUMBERS ?? '')
 
 export const config = {
   port: Number(process.env.PORT) || 3000,
-  groqApiKey: required('GROQ_API_KEY'),
-  groqUrl: process.env.GROQ_URL?.trim() || 'https://api.groq.com/openai/v1',
-  groqModel: process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-120b',
+  aiApiKey: required('AI_API_KEY'),
+  aiBaseUrl: required('AI_BASE_URL').replace(/\/+$/, ''),
+  aiModel: required('AI_MODEL'),
+  aiReasoningEffort: process.env.AI_REASONING_EFFORT?.trim() || undefined,
   evolutionUrl: required('EVOLUTION_URL').replace(/\/+$/, ''),
   evolutionInstance: required('EVOLUTION_INSTANCE'),
   evolutionApiKey: required('EVOLUTION_API_KEY'),

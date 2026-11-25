@@ -53,7 +53,9 @@ async function reply(number: string, conversationId: number): Promise<void> {
   if (!pending) return;
 
   const startedAt = Date.now();
-  const answer = await askAI([{ role: 'system', content: SYSTEM_PROMPT }, ...pending.chat]);
+  const answer = await askAI([{ role: 'system', content: SYSTEM_PROMPT }, ...pending.chat], (info) =>
+    app.log.warn({ to: mask(number), ...info }, 'IA falhou, nova tentativa'),
+  );
   const aiMs = Date.now() - startedAt;
 
   // Alguém pode ter assumido enquanto a IA pensava.

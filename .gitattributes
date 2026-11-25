@@ -1,0 +1,2 @@
+# O código roda em Linux: manter LF também no checkout do Windows
+* text=auto eol=lf

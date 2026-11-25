@@ -1,0 +1,24 @@
+name: leadzero
+services:
+  api:
+    container_name: leadzero_api
+    build: ./api
+    restart: always
+    init: true
+    mem_limit: 512m
+    env_file:
+      - ./api/.env
+    # Dev: código montado + tsx watch. Sem "ports": só a rede interna alcança.
+    volumes:
+      - ./api/src:/app/src:ro
+    networks:
+      - evolution
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+networks:
+  evolution:
+    name: evolution_default
+    external: true

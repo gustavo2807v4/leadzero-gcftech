@@ -128,8 +128,9 @@ async function handleCustomer(number: string, msg: Incoming, sentAt: Date): Prom
   const isNew = await db.saveMessage(conversationId, { waId: msg.id, author: 'CUSTOMER', text: msg.text, sentAt });
   if (!isNew) return;
   app.log.info({ from: mask(number), chars: msg.text.length }, 'mensagem recebida');
-  // Mídia e mensagens acumuladas enquanto o serviço esteve fora entram no histórico, sem resposta.
-  if (!msg.isText || Date.now() - sentAt.getTime() > MAX_AGE_MS) return;
+  // Mensagens acumuladas enquanto o serviço esteve fora entram no histórico, sem resposta.
+  // Mídia segue para a IA como rótulo ("[áudio]"): o prompt diz para pedir que o cliente escreva.
+  if (Date.now() - sentAt.getTime() > MAX_AGE_MS) return;
   enqueue(number, conversationId);
 }
 

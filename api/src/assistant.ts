@@ -201,20 +201,25 @@ async function runTool(call: ToolCall, conversationId: number, chat: ChatMessage
   if (!format) return refuse('falta o formato; pergunte se prefere ligação no WhatsApp ou Google Meet');
   const slot = parseSlot(field('data'), field('hora'), new Date());
   if (!slot.ok) return refuse(slot.reason);
+  const current = await db.currentMeeting(conversationId);
   const texts = (from: ChatMessage[]) => from.map((m) => (typeof m.content === 'string' ? m.content : ''));
-  if (!slotWasDiscussed(texts(chat.slice(-6)), field('data'), field('hora'), new Date())) {
+  // Mesmo horário da reunião atual (só muda o formato): já foi escolhido pelo cliente antes.
+  const sameSlot = !!current?.slot && +current.slot === +slot.at;
+  if (!sameSlot && !slotWasDiscussed(texts(chat.slice(-6)), field('data'), field('hora'), new Date())) {
     return refuse('o cliente não escolheu este dia e horário; ofereça dois horários livres e espere ele escolher');
   }
   // O nome precisa ter vindo do cliente (ou da reunião que ele já tem), não ser inventado.
   const first = plain(name).split(/[^a-z]+/).find((w) => w.length > 1);
-  const current = await db.currentMeeting(conversationId);
   const known = current && plain(current.name) === plain(name);
   const customerWords = plain(texts(chat.filter((m) => m.role === 'user')).join('\n')).split(/[^a-z]+/);
   if (!known && (!first || !customerWords.includes(first))) {
     return refuse('o cliente não disse o nome; pergunte como ele se chama');
   }
 
-  const info = { name, business, need, format, summary };
+  // Ao remarcar, negócio, necessidade e resumo continuam os da reunião: a IA tende a reescrevê-los mais vagos.
+  const info = current
+    ? { name, business: current.business, need: current.need, format, summary: current.summary ?? summary }
+    : { name, business, need, format, summary };
   const status = await db.bookMeeting(conversationId, slot.at, info, (kind, phone, previous) =>
     meetingNotice(kind, info, phone, slot.at, previous),
   );

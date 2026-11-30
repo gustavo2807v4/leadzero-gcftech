@@ -42,6 +42,12 @@ function readText(message: Record<string, unknown> | null | undefined): string {
   return str(message?.conversation) || str(extended?.text);
 }
 
+/** Legenda de foto, vídeo ou documento. */
+function readCaption(message: Record<string, unknown> | null | undefined, media: string | undefined): string {
+  const part = media ? (message?.[media] as { caption?: unknown } | undefined) : undefined;
+  return str(part?.caption);
+}
+
 /**
  * Só conversas privadas viram lead; grupos, canais e status são descartados.
  * Reações, exclusões e outros eventos sem texto nem mídia também.
@@ -66,7 +72,7 @@ export function parseItem(item: UpsertItem): Parsed {
       number,
       // Em mensagens nossas o pushName é o da GCF Tech, não o do cliente.
       name: key.fromMe ? undefined : str(item.pushName) || undefined,
-      text: text || MEDIA[media!]!,
+      text: text || [MEDIA[media!]!, readCaption(item.message, media)].filter(Boolean).join(' '),
       isText: !!text,
       timestamp: Number(item.messageTimestamp) || 0,
     },

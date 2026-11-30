@@ -1,4 +1,4 @@
-import { describe, parseSlot } from './agenda.js';
+import { describe, parseSlot, plain, slotWasDiscussed } from './agenda.js';
 import { askAI, type AIMessage, type ChatMessage, type OnRetry, type Tool, type ToolCall } from './ai.js';
 import * as db from './db.js';
 import { buildPrompt } from './prompt.js';
@@ -145,7 +145,7 @@ function meetingNotice(
     .join('\n');
 }
 
-async function runTool(call: ToolCall, conversationId: number): Promise<Outcome> {
+async function runTool(call: ToolCall, conversationId: number, chat: ChatMessage[]): Promise<Outcome> {
   let args: Record<string, unknown>;
   try {
     args = (JSON.parse(call.function.arguments || '{}') ?? {}) as Record<string, unknown>;
@@ -196,6 +196,18 @@ async function runTool(call: ToolCall, conversationId: number): Promise<Outcome>
   if (!format) return refuse('falta o formato; pergunte se prefere ligação no WhatsApp ou Google Meet');
   const slot = parseSlot(field('data'), field('hora'), new Date());
   if (!slot.ok) return refuse(slot.reason);
+  const texts = (from: ChatMessage[]) => from.map((m) => (typeof m.content === 'string' ? m.content : ''));
+  if (!slotWasDiscussed(texts(chat.slice(-6)), field('data'), field('hora'), new Date())) {
+    return refuse('o cliente não escolheu este dia e horário; ofereça dois horários livres e espere ele escolher');
+  }
+  // O nome precisa ter vindo do cliente (ou da reunião que ele já tem), não ser inventado.
+  const first = plain(name).split(/[^a-z]+/).find((w) => w.length > 1);
+  const current = await db.currentMeeting(conversationId);
+  const known = current && plain(current.name) === plain(name);
+  const customerWords = plain(texts(chat.filter((m) => m.role === 'user')).join('\n')).split(/[^a-z]+/);
+  if (!known && (!first || !customerWords.includes(first))) {
+    return refuse('o cliente não disse o nome; pergunte como ele se chama');
+  }
 
   const info = { name, business, need, format, summary };
   const status = await db.bookMeeting(conversationId, slot.at, info, (kind, phone, previous) =>
@@ -245,7 +257,7 @@ export async function answer(conversationId: number, chat: ChatMessage[], hooks:
       if (await hooks.isHuman()) return null;
       messages.push(reply);
       for (const call of reply.tool_calls) {
-        const outcome = await runTool(call, conversationId);
+        const outcome = await runTool(call, conversationId, chat);
         fallback = outcome.fallback ?? fallback;
         if (call.function.name === 'encaminhar_gustavo' && outcome.ok) forwarded = true;
         hooks.onTool(call.function.name, outcome.ok);

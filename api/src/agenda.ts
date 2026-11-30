@@ -71,3 +71,32 @@ export function listDays(now: Date, taken: Date[]): string {
   }
   return lines.join('\n');
 }
+
+const WEEKDAYS = ['domingo', 'segunda', 'terca', 'quarta', 'quinta', 'sexta', 'sabado'];
+export const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+/**
+ * O dia e a hora aparecem nas últimas mensagens (oferecidos pela IA ou ditos pelo cliente)?
+ * Sem isso a IA estaria escolhendo o horário no lugar do cliente.
+ */
+export function slotWasDiscussed(texts: string[], date: string, time: string, now: Date): boolean {
+  const text = plain(texts.join('\n'));
+  const [h, m] = time.split(':').map(Number) as [number, number];
+  const half = m ? '(:30|h ?30| e meia|h e meia)' : '(:00|h00|h| ?horas?)?';
+  const end = String.raw`(?![\d:]|h ?\d)`;
+  const before = String.raw`(^|[^\d:/])`;
+  const hour24 = new RegExp(`${before}0?${h}${half}${end}`);
+  // "3 da tarde", "7 e meia da noite"
+  const hour12 = h > 12 && new RegExp(`${before}${h - 12}${m ? half : '(:00|h)?'} ?(horas? )?da (tarde|noite)`);
+  if (!hour24.test(text) && !(hour12 && hour12.test(text))) return false;
+
+  const [, mo, d] = date.split('-').map(Number) as [number, number, number];
+  const today = isoDate(now);
+  const day = [
+    WEEKDAYS[new Date(`${date}T12:00:00Z`).getUTCDay()]!,
+    String.raw`(^|\D)0?${d}/0?${mo}(\D|$)`,
+    String.raw`dia 0?${d}(\D|$)`,
+    date === addDays(today, 1) && 'amanha',
+  ].filter(Boolean);
+  return new RegExp(day.join('|')).test(text);
+}

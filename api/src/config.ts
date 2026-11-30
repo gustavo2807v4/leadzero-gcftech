@@ -19,6 +19,8 @@ export const config = {
   evolutionUrl: required('EVOLUTION_URL').replace(/\/+$/, ''),
   evolutionInstance: required('EVOLUTION_INSTANCE'),
   evolutionApiKey: required('EVOLUTION_API_KEY'),
+  /** Recebe os avisos de reunião. Vazio = sem aviso. */
+  notifyNumber: process.env.NOTIFY_NUMBER?.trim() || undefined,
   /** Quanto tempo a IA fica calada depois da última mensagem de uma pessoa da equipe. */
   humanPauseMs: (Number(process.env.HUMAN_PAUSE_HOURS) || 12) * 3_600_000,
 };

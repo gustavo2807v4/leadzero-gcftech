@@ -1,5 +1,5 @@
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient, type Author } from '../generated/prisma/client.js';
+import { Prisma, PrismaClient, type Author } from '../generated/prisma/client.js';
 import { config } from './config.js';
 
 // O adapter grava datas sem fuso: a sessão precisa estar em UTC, seja qual for o fuso do servidor.
@@ -60,4 +60,71 @@ export async function getHistory(conversationId: number) {
     select: { id: true, author: true, text: true },
   });
   return rows.reverse();
+}
+
+export type MeetingInfo = { name: string; business: string; need: string };
+export type NoticeKind = 'nova' | 'remarcada' | 'cancelada';
+
+/** Horários já ocupados, de todos os leads. */
+export async function takenSlots(): Promise<Date[]> {
+  const rows = await prisma.meeting.findMany({ where: { slot: { gt: new Date() } }, select: { slot: true } });
+  return rows.map((r) => r.slot!);
+}
+
+export function currentMeeting(conversationId: number) {
+  return prisma.meeting.findFirst({ where: { conversationId, slot: { gt: new Date() } }, orderBy: { slot: 'asc' } });
+}
+
+async function phoneOf(conversationId: number): Promise<string> {
+  const c = await prisma.conversation.findUniqueOrThrow({ where: { id: conversationId }, select: { phone: true } });
+  return c.phone;
+}
+
+/** Cada conversa tem no máximo uma reunião futura: marcar de novo muda o horário. */
+export async function bookMeeting(
+  conversationId: number,
+  at: Date,
+  info: MeetingInfo,
+  notice: (kind: NoticeKind, phone: string, previous?: Date) => string,
+): Promise<'nova' | 'remarcada' | 'mesma' | 'ocupado'> {
+  const phone = await phoneOf(conversationId);
+  const current = await currentMeeting(conversationId);
+  if (current?.slot?.getTime() === at.getTime()) return 'mesma';
+  try {
+    if (current) {
+      const pendingNotice = notice('remarcada', phone, current.startsAt);
+      await prisma.meeting.update({ where: { id: current.id }, data: { startsAt: at, slot: at, ...info, pendingNotice } });
+      return 'remarcada';
+    }
+    const pendingNotice = notice('nova', phone);
+    await prisma.meeting.create({ data: { conversationId, startsAt: at, slot: at, ...info, pendingNotice } });
+    return 'nova';
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') return 'ocupado';
+    throw err;
+  }
+}
+
+export async function cancelMeeting(
+  conversationId: number,
+  notice: (m: MeetingInfo & { startsAt: Date }, phone: string) => string,
+): Promise<boolean> {
+  const current = await currentMeeting(conversationId);
+  if (!current) return false;
+  const pendingNotice = notice(current, await phoneOf(conversationId));
+  await prisma.meeting.update({ where: { id: current.id }, data: { slot: null, pendingNotice } });
+  return true;
+}
+
+export function pendingNotices() {
+  return prisma.meeting.findMany({
+    where: { pendingNotice: { not: null } },
+    orderBy: { id: 'asc' },
+    select: { id: true, pendingNotice: true },
+  });
+}
+
+/** Só limpa se o aviso não mudou enquanto era enviado. */
+export async function noticeSent(id: number, text: string): Promise<void> {
+  await prisma.meeting.updateMany({ where: { id, pendingNotice: text }, data: { pendingNotice: null } });
 }

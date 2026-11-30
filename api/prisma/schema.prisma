@@ -16,6 +16,7 @@ model Conversation {
   createdAt  DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
   messages   Message[]
+  meetings   Meeting[]
 }
 
 model Message {
@@ -30,6 +31,24 @@ model Message {
   createdAt      DateTime     @default(now()) @db.Timestamptz(3)
 
   @@index([conversationId, id])
+}
+
+model Meeting {
+  id             Int          @id @default(autoincrement())
+  conversationId Int
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  startsAt       DateTime     @db.Timestamptz(3)
+  /// Igual a startsAt enquanto vale; null se cancelada. O unique impede dois leads no mesmo horário.
+  slot           DateTime?    @unique @db.Timestamptz(3)
+  name           String
+  business       String
+  need           String
+  /// Aviso ainda não entregue ao Gustavo; null = nada pendente.
+  pendingNotice  String?
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
+
+  @@index([conversationId])
 }
 
 enum Author {

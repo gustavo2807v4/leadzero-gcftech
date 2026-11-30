@@ -1,11 +1,13 @@
 import Fastify from 'fastify';
-import { askAI, type ChatMessage } from './ai.js';
+import type { ChatMessage } from './ai.js';
+import { answer } from './assistant.js';
 import { config, isAllowed } from './config.js';
 import * as db from './db.js';
 import { findPhoneByLid, parseItem, sendText, type Incoming, type WebhookBody } from './evolution.js';
-import { SYSTEM_PROMPT } from './prompt.js';
+import { flushNotices, noticeIds } from './notices.js';
 
 const MAX_AGE_MS = 120_000;
+const NOTICE_INTERVAL_MS = 60_000;
 
 /** Uma resposta por vez por número, para manter a ordem da conversa. */
 const queues = new Map<string, Promise<void>>();
@@ -43,6 +45,12 @@ async function buildChat(conversationId: number): Promise<{ chat: ChatMessage[];
   };
 }
 
+function sendNotices(): void {
+  flushNotices()
+    .then((sent) => sent && app.log.info({ sent }, 'aviso de reunião enviado'))
+    .catch((err: unknown) => logError(null, err, 'falha ao avisar reunião'));
+}
+
 async function reply(number: string, conversationId: number): Promise<void> {
   if (await db.isHumanMode(conversationId)) {
     app.log.info({ to: mask(number) }, 'modo humano: IA em silêncio');
@@ -53,18 +61,26 @@ async function reply(number: string, conversationId: number): Promise<void> {
   if (!pending) return;
 
   const startedAt = Date.now();
-  const answer = await askAI([{ role: 'system', content: SYSTEM_PROMPT }, ...pending.chat], (info) =>
-    app.log.warn({ to: mask(number), ...info }, 'IA falhou, nova tentativa'),
-  );
+  let text: string | null;
+  try {
+    text = await answer(conversationId, pending.chat, {
+      onRetry: (info) => app.log.warn({ to: mask(number), ...info }, 'IA falhou, nova tentativa'),
+      onTool: (tool, ok) => app.log.info({ to: mask(number), tool, ok }, 'função executada'),
+      isHuman: () => db.isHumanMode(conversationId),
+    });
+  } finally {
+    // Mesmo se a resposta falhar, uma reunião já gravada precisa ser avisada.
+    sendNotices();
+  }
   const aiMs = Date.now() - startedAt;
 
   // Alguém pode ter assumido enquanto a IA pensava.
-  if (await db.isHumanMode(conversationId)) {
+  if (text === null || (await db.isHumanMode(conversationId))) {
     app.log.info({ to: mask(number) }, 'modo humano: resposta descartada');
     return;
   }
-  const send = sendText(number, answer).then((waId) =>
-    db.saveMessage(conversationId, { waId, author: 'AI', text: answer, sentAt: new Date() }),
+  const send = sendText(number, text).then((waId) =>
+    db.saveMessage(conversationId, { waId, author: 'AI', text, sentAt: new Date() }),
   );
   sending.set(number, send);
   try {
@@ -73,7 +89,7 @@ async function reply(number: string, conversationId: number): Promise<void> {
     sending.delete(number);
   }
   answered.set(conversationId, pending.lastId);
-  app.log.info({ to: mask(number), aiMs, chars: answer.length }, 'resposta enviada');
+  app.log.info({ to: mask(number), aiMs, chars: text.length }, 'resposta enviada');
 }
 
 function enqueue(number: string, conversationId: number): void {
@@ -89,6 +105,7 @@ function enqueue(number: string, conversationId: number): void {
 /** Mensagem que saiu do nosso número sem ser o bot: uma pessoa da equipe assumiu. */
 async function handleTeam(number: string, msg: Incoming, sentAt: Date): Promise<void> {
   await sending.get(number)?.catch(() => {});
+  if (noticeIds.has(msg.id)) return;
   const conversationId = await db.getConversation(number);
   const command = msg.text.toLowerCase();
 
@@ -164,7 +181,13 @@ app.post<{ Body: WebhookBody | null }>('/webhook', async (req) => {
   return { ok: true };
 });
 
-app.addHook('onClose', () => db.closeDb());
+// Reenvia avisos que falharam, inclusive depois de um reinício.
+const noticeTimer = setInterval(sendNotices, NOTICE_INTERVAL_MS);
+app.addHook('onClose', () => {
+  clearInterval(noticeTimer);
+  return db.closeDb();
+});
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => void app.close());
 
 await app.listen({ host: '0.0.0.0', port: config.port });
+sendNotices();

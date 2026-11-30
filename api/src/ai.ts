@@ -1,7 +1,15 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { config } from './config.js';
 
-export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
+export type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
+/** Volta inteira na chamada seguinte: o Gemini exige a assinatura que vem junto. */
+export type AIMessage = { role: 'assistant'; content?: string | null; tool_calls?: ToolCall[] };
+export type ChatMessage =
+  | { role: 'system' | 'user' | 'assistant'; content: string }
+  | { role: 'tool'; tool_call_id: string; content: string }
+  | AIMessage;
+export type Tool = { type: 'function'; function: { name: string; description: string; parameters: object } };
+export type OnRetry = (info: { attempt: number; waitMs: number; reason: string }) => void;
 type ApiError = { error?: { code?: string | number; status?: string; type?: string } };
 
 const TIMEOUT_MS = 20_000;
@@ -19,7 +27,7 @@ class TemporaryError extends Error {
   }
 }
 
-async function callAI(messages: ChatMessage[]): Promise<string> {
+async function callAI(messages: ChatMessage[], tools: Tool[]): Promise<AIMessage> {
   let res: Response;
   let body: unknown;
   try {
@@ -29,6 +37,7 @@ async function callAI(messages: ChatMessage[]): Promise<string> {
       body: JSON.stringify({
         model: config.aiModel,
         messages,
+        tools,
         temperature: 0.4,
         // O raciocínio pode consumir deste limite; folga para a resposta não sair vazia.
         max_completion_tokens: 2048,
@@ -53,21 +62,20 @@ async function callAI(messages: ChatMessage[]): Promise<string> {
     throw new TemporaryError(message, (Number(res.headers.get('retry-after')) || 0) * 1000);
   }
 
-  const data = body as { choices?: { finish_reason?: string; message?: { content?: string | null } }[] } | null;
+  const data = body as { choices?: { finish_reason?: string; message?: AIMessage }[] } | null;
   const choice = data?.choices?.[0];
-  const text = choice?.message?.content?.trim();
-  if (!text) throw new TemporaryError(`IA devolveu resposta vazia (${choice?.finish_reason ?? 'sem motivo'})`);
-  return text;
+  const message = choice?.message;
+  if (!message || (!message.content?.trim() && !message.tool_calls?.length)) {
+    throw new TemporaryError(`IA devolveu resposta vazia (${choice?.finish_reason ?? 'sem motivo'})`);
+  }
+  return message;
 }
 
 /** Qualquer provedor com endpoint compatível com OpenAI (Gemini, Groq...). */
-export async function askAI(
-  messages: ChatMessage[],
-  onRetry: (info: { attempt: number; waitMs: number; reason: string }) => void,
-): Promise<string> {
+export async function askAI(messages: ChatMessage[], tools: Tool[], onRetry: OnRetry): Promise<AIMessage> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await callAI(messages);
+      return await callAI(messages, tools);
     } catch (err) {
       const delay = RETRY_DELAYS_MS[attempt];
       if (!(err instanceof TemporaryError) || delay === undefined) throw err;

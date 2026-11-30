@@ -163,12 +163,17 @@ async function runTool(call: ToolCall, conversationId: number, chat: ChatMessage
     const motivo = field('motivo');
     const resumo = field('resumo', 500);
     if (!(motivo in REASONS) || !resumo) return refuse('informe motivo e resumo');
+    // O que a IA não repassou, mas já está na reunião do cliente, vai no aviso do mesmo jeito.
+    const meeting = await db.currentMeeting(conversationId);
+    const nome = field('nome') || meeting?.name;
+    const negocio = field('negocio') || meeting?.business;
     const created = await db.addNotice(conversationId, `recado:${motivo}`, (phone) =>
       [
         REASONS[motivo],
         resumo,
-        field('nome') && `Cliente: ${field('nome')}`,
-        field('negocio') && `Negócio: ${field('negocio')}`,
+        nome && `Cliente: ${nome}`,
+        negocio && `Negócio: ${negocio}`,
+        meeting?.slot && `Reunião marcada: ${describe(meeting.slot)}`,
         summary,
         `WhatsApp: wa.me/${phone}`,
       ]

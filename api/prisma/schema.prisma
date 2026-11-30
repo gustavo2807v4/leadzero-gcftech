@@ -17,6 +17,7 @@ model Conversation {
   updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
   messages   Message[]
   meetings   Meeting[]
+  notices    Notice[]
 }
 
 model Message {
@@ -34,21 +35,41 @@ model Message {
 }
 
 model Meeting {
-  id             Int          @id @default(autoincrement())
+  id             Int           @id @default(autoincrement())
   conversationId Int
-  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  startsAt       DateTime     @db.Timestamptz(3)
+  conversation   Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  startsAt       DateTime      @db.Timestamptz(3)
   /// Igual a startsAt enquanto vale; null se cancelada. O unique impede dois leads no mesmo horário.
-  slot           DateTime?    @unique @db.Timestamptz(3)
+  slot           DateTime?     @unique @db.Timestamptz(3)
   name           String
   business       String
   need           String
-  /// Aviso ainda não entregue ao Gustavo; null = nada pendente.
-  pendingNotice  String?
-  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
+  format         MeetingFormat @default(WHATSAPP)
+  /// O que a IA registrou do lead (empresa, cargo, objetivo...), uma linha por campo.
+  summary        String?
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
 
   @@index([conversationId])
+}
+
+/// Mensagem para o Gustavo, entregue no NOTIFY_NUMBER. sentAt null = pendente.
+model Notice {
+  id             Int           @id @default(autoincrement())
+  conversationId Int?
+  conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  kind           String
+  text           String
+  sentAt         DateTime?     @db.Timestamptz(3)
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+
+  @@index([sentAt])
+  @@index([conversationId, kind, createdAt])
+}
+
+enum MeetingFormat {
+  WHATSAPP
+  MEET
 }
 
 enum Author {

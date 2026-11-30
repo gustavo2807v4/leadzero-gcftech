@@ -11,9 +11,9 @@ async function run(): Promise<number> {
   const to = config.notifyNumber;
   if (!to) return 0;
   let sent = 0;
-  for (const { id, pendingNotice } of await db.pendingNotices()) {
-    noticeIds.add(await sendText(to, pendingNotice!));
-    await db.noticeSent(id, pendingNotice!);
+  for (const { id, text } of await db.pendingNotices()) {
+    noticeIds.add(await sendText(to, text));
+    await db.noticeSent(id);
     sent++;
   }
   return sent;

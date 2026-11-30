@@ -1,5 +1,5 @@
 import { PrismaPg } from '@prisma/adapter-pg';
-import { Prisma, PrismaClient, type Author } from '../generated/prisma/client.js';
+import { Prisma, PrismaClient, type Author, type MeetingFormat } from '../generated/prisma/client.js';
 import { config } from './config.js';
 
 // O adapter grava datas sem fuso: a sessão precisa estar em UTC, seja qual for o fuso do servidor.
@@ -62,8 +62,8 @@ export async function getHistory(conversationId: number) {
   return rows.reverse();
 }
 
-export type MeetingInfo = { name: string; business: string; need: string };
-export type NoticeKind = 'nova' | 'remarcada' | 'cancelada';
+export type MeetingInfo = { name: string; business: string; need: string; format: MeetingFormat };
+export type NoticeKind = 'nova' | 'alterada' | 'cancelada';
 
 /** Horários já ocupados, de todos os leads. */
 export async function takenSlots(): Promise<Date[]> {
@@ -80,25 +80,28 @@ async function phoneOf(conversationId: number): Promise<string> {
   return c.phone;
 }
 
-/** Cada conversa tem no máximo uma reunião futura: marcar de novo muda o horário. */
+/** Cada conversa tem no máximo uma reunião futura: marcar de novo muda horário ou formato. */
 export async function bookMeeting(
   conversationId: number,
   at: Date,
-  info: MeetingInfo,
-  notice: (kind: NoticeKind, phone: string, previous?: Date) => string,
-): Promise<'nova' | 'remarcada' | 'mesma' | 'ocupado'> {
+  info: MeetingInfo & { summary: string | null },
+  notice: (kind: NoticeKind, phone: string, previous?: { startsAt: Date; format: MeetingFormat }) => string,
+): Promise<'nova' | 'alterada' | 'mesma' | 'ocupado'> {
   const phone = await phoneOf(conversationId);
   const current = await currentMeeting(conversationId);
-  if (current?.slot?.getTime() === at.getTime()) return 'mesma';
+  if (current?.slot?.getTime() === at.getTime() && current.format === info.format) return 'mesma';
+  const kind = current ? 'alterada' : 'nova';
   try {
-    if (current) {
-      const pendingNotice = notice('remarcada', phone, current.startsAt);
-      await prisma.meeting.update({ where: { id: current.id }, data: { startsAt: at, slot: at, ...info, pendingNotice } });
-      return 'remarcada';
-    }
-    const pendingNotice = notice('nova', phone);
-    await prisma.meeting.create({ data: { conversationId, startsAt: at, slot: at, ...info, pendingNotice } });
-    return 'nova';
+    // Reunião e aviso juntos: não existe reunião sem aviso, nem aviso de reunião que não foi gravada.
+    await prisma.$transaction(async (tx) => {
+      if (current) {
+        await tx.meeting.update({ where: { id: current.id }, data: { startsAt: at, slot: at, ...info } });
+      } else {
+        await tx.meeting.create({ data: { conversationId, startsAt: at, slot: at, ...info } });
+      }
+      await tx.notice.create({ data: { conversationId, kind: 'reuniao', text: notice(kind, phone, current ?? undefined) } });
+    });
+    return kind;
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') return 'ocupado';
     throw err;
@@ -107,24 +110,36 @@ export async function bookMeeting(
 
 export async function cancelMeeting(
   conversationId: number,
-  notice: (m: MeetingInfo & { startsAt: Date }, phone: string) => string,
+  notice: (m: MeetingInfo & { startsAt: Date; summary: string | null }, phone: string) => string,
 ): Promise<boolean> {
   const current = await currentMeeting(conversationId);
   if (!current) return false;
-  const pendingNotice = notice(current, await phoneOf(conversationId));
-  await prisma.meeting.update({ where: { id: current.id }, data: { slot: null, pendingNotice } });
+  const text = notice(current, await phoneOf(conversationId));
+  await prisma.$transaction([
+    prisma.meeting.update({ where: { id: current.id }, data: { slot: null } }),
+    prisma.notice.create({ data: { conversationId, kind: 'reuniao', text } }),
+  ]);
+  return true;
+}
+
+/**
+ * Recado para o Gustavo fora de reunião. Devolve false se o mesmo tipo de recado
+ * desta conversa já foi registrado há pouco (a IA às vezes repete a chamada).
+ */
+export async function addNotice(conversationId: number, kind: string, text: (phone: string) => string): Promise<boolean> {
+  const recent = await prisma.notice.findFirst({
+    where: { conversationId, kind, createdAt: { gt: new Date(Date.now() - 10 * 60_000) } },
+    select: { id: true },
+  });
+  if (recent) return false;
+  await prisma.notice.create({ data: { conversationId, kind, text: text(await phoneOf(conversationId)) } });
   return true;
 }
 
 export function pendingNotices() {
-  return prisma.meeting.findMany({
-    where: { pendingNotice: { not: null } },
-    orderBy: { id: 'asc' },
-    select: { id: true, pendingNotice: true },
-  });
+  return prisma.notice.findMany({ where: { sentAt: null }, orderBy: { id: 'asc' }, select: { id: true, text: true } });
 }
 
-/** Só limpa se o aviso não mudou enquanto era enviado. */
-export async function noticeSent(id: number, text: string): Promise<void> {
-  await prisma.meeting.updateMany({ where: { id, pendingNotice: text }, data: { pendingNotice: null } });
+export async function noticeSent(id: number): Promise<void> {
+  await prisma.notice.update({ where: { id }, data: { sentAt: new Date() } });
 }

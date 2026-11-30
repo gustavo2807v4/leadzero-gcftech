@@ -3,15 +3,31 @@ import { askAI, type AIMessage, type ChatMessage, type OnRetry, type Tool, type 
 import * as db from './db.js';
 import { buildPrompt } from './prompt.js';
 
-const MAX_STEPS = 4;
+const MAX_STEPS = 5;
 const str = { type: 'string' };
+const opt = (description: string) => ({ ...str, description: `${description}. Só se o cliente disse.` });
+
+/** Campos do registro do lead: nome do parâmetro, rótulo no aviso. */
+const PROFILE = [
+  ['empresa', 'Empresa'],
+  ['segmento', 'Segmento'],
+  ['cargo', 'Cargo'],
+  ['objetivo', 'Objetivo'],
+  ['problema', 'Problema'],
+  ['processo_atual', 'Processo atual'],
+  ['solucao_de_interesse', 'Solução de interesse'],
+  ['impacto', 'Impacto percebido'],
+  ['nivel_de_interesse', 'Nível de interesse'],
+  ['duvidas_e_objecoes', 'Dúvidas e objeções'],
+] as const;
+const profileProps = Object.fromEntries(PROFILE.map(([key, label]) => [key, opt(label)]));
 
 const tools: Tool[] = [
   {
     type: 'function',
     function: {
       name: 'marcar_reuniao',
-      description: 'Marca a reunião do cliente com o Gustavo, ou muda o horário se já houver uma.',
+      description: 'Marca a reunião do cliente com o Gustavo, ou muda horário ou formato se já houver uma.',
       parameters: {
         type: 'object',
         properties: {
@@ -20,8 +36,10 @@ const tools: Tool[] = [
           nome: { ...str, description: 'Nome do cliente' },
           negocio: { ...str, description: 'Nome ou tipo do negócio' },
           necessidade: { ...str, description: 'O que o cliente precisa, em uma frase' },
+          formato: { ...str, enum: ['whatsapp', 'meet'], description: 'whatsapp = ligação no WhatsApp; meet = vídeo no Google Meet' },
+          ...profileProps,
         },
-        required: ['data', 'hora', 'nome', 'negocio', 'necessidade'],
+        required: ['data', 'hora', 'nome', 'negocio', 'necessidade', 'formato'],
       },
     },
   },
@@ -33,28 +51,94 @@ const tools: Tool[] = [
       parameters: { type: 'object', properties: {} },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'encaminhar_gustavo',
+      description:
+        'Manda um recado ao Gustavo sobre este cliente: pedido para falar com ele, dúvida que você não sabe responder, reclamação, situação delicada, negociação ou pedido além da sua autorização. Não marca reunião.',
+      parameters: {
+        type: 'object',
+        properties: {
+          motivo: { ...str, enum: ['pedido_de_contato', 'duvida', 'reclamacao', 'negociacao', 'outro'] },
+          resumo: { ...str, description: 'O que o cliente quer ou perguntou, em uma ou duas frases' },
+          nome: opt('Nome do cliente'),
+          negocio: opt('Nome ou tipo do negócio'),
+          ...profileProps,
+        },
+        required: ['motivo', 'resumo'],
+      },
+    },
+  },
 ];
+
+/** Promete ação do Gustavo fora de uma reunião marcada, o que ninguém garante. */
+const PROMISES = /(em breve|agora mesmo|imediatamente|hoje mesmo|com urg[êe]ncia|o mais r[áa]pido|assim que (puder|poss[íi]vel)|quando (puder|poss[íi]vel)|(vai|ir[áa]|v[ãa]o|pedir para|pedir pra|pe[çc]o para|pe[çc]o pra)\s+(ele\s+|o gustavo\s+)?(te\s+|lhe\s+)?(entrar? em contato|ligar|retornar|chamar|mandar (uma )?mensagem|responder)|entra(r[áa])? em contato)/i;
+
+/** Diz que repassou algo ao Gustavo. Só vale se encaminhar_gustavo rodou nesta resposta. */
+const CLAIMS_FORWARD = /\b(registrei|anotei|encaminhei|repassei|avisei|passei (para|pro|pra) o gustavo|deixei (\S+\s+){0,2}(registrad|anotad)|j[áa] (est[áa] |foi )?(registrad|encaminhad|anotad|repassad))/i;
 
 /** Afirma que há reunião marcada. Usado para barrar confirmação sem reunião de verdade. */
 const CLAIMS_BOOKING = /(está|esta|ficou|foi|fica|deixei|já)\s+(\S+\s+){0,2}(marcad|agendad|confirmad|remarcad)/i;
+
+type Issue = 'reuniao' | 'recado' | 'promessa' | 'longa';
+const MAX_CORRECTIONS = 2;
+const CORRECTIONS: Record<Issue, string> = {
+  reuniao:
+    '[sistema] Nenhuma reunião foi marcada. Se já tem nome, negócio, necessidade, formato, dia e hora, use marcar_reuniao agora; senão, pergunte o que falta. Não diga que está marcada.',
+  recado:
+    '[sistema] Você disse que registrou ou encaminhou algo ao Gustavo, mas não usou encaminhar_gustavo. Se o caso pede, use a função agora; senão, não diga que registrou.',
+  promessa:
+    '[sistema] Reescreva sem prometer que o Gustavo vai entrar em contato, ligar, mandar mensagem ou responder, nem falar em prazo ou urgência. Se você usou encaminhar_gustavo, diga só que ficou registrado para ele ver; e ofereça marcar uma conversa.',
+  longa:
+    '[sistema] Mensagem longa demais para WhatsApp. Reescreva com no máximo 3 frases curtas e uma única pergunta, mantendo só o passo atual da conversa.',
+};
+
+/** Mais de uma pergunta, mais de 4 frases ou texto grande: não é mensagem de WhatsApp. */
+function isTooLong(text: string): boolean {
+  const questions = (text.match(/\?/g) ?? []).length;
+  const sentences = text.split(/[.!?]+(?:\s|$)/).filter((s) => s.trim().length > 2).length;
+  return questions > 1 || sentences > 4 || text.length > 480;
+}
 
 type Outcome = { ok: boolean; result: object; fallback?: string };
 const refuse = (motivo: string): Outcome => ({ ok: false, result: { ok: false, motivo } });
 
 const TITLES: Record<db.NoticeKind, string> = {
   nova: '📅 Nova reunião',
-  remarcada: '🔁 Reunião remarcada',
+  alterada: '🔁 Reunião alterada',
   cancelada: '❌ Reunião cancelada',
 };
+const FORMAT_NOTICE = {
+  WHATSAPP: 'Ligação no WhatsApp da GCF Tech',
+  MEET: 'Google Meet (envie o link ao cliente antes)',
+} as const;
+const FORMAT_SHORT = { WHATSAPP: 'ligação no WhatsApp', MEET: 'Google Meet' } as const;
+const REASONS: Record<string, string> = {
+  pedido_de_contato: '🙋 Cliente quer falar com você',
+  duvida: '❓ Dúvida para você responder',
+  reclamacao: '⚠️ Reclamação',
+  negociacao: '🤝 Negociação / pedido especial',
+  outro: '📌 Recado do atendimento',
+};
 
-function notice(kind: db.NoticeKind, info: db.MeetingInfo, phone: string, at: Date, previous?: Date): string {
+function meetingNotice(
+  kind: db.NoticeKind,
+  m: db.MeetingInfo & { summary: string | null },
+  phone: string,
+  at: Date,
+  previous?: { startsAt: Date; format: db.MeetingInfo['format'] },
+): string {
   return [
     TITLES[kind],
     `Quando: ${describe(at)}`,
-    previous && `Antes: ${describe(previous)}`,
-    `Cliente: ${info.name}`,
-    `Negócio: ${info.business}`,
-    `Precisa de: ${info.need}`,
+    `Formato: ${FORMAT_NOTICE[m.format]}`,
+    previous && `Antes: ${describe(previous.startsAt)}, ${FORMAT_SHORT[previous.format]}`,
+    `Cliente: ${m.name}`,
+    `Negócio: ${m.business}`,
+    `Precisa de: ${m.need}`,
+    // No cancelamento basta saber quem cancelou.
+    kind !== 'cancelada' && m.summary,
     `WhatsApp: wa.me/${phone}`,
   ]
     .filter(Boolean)
@@ -68,32 +152,65 @@ async function runTool(call: ToolCall, conversationId: number): Promise<Outcome>
   } catch {
     return refuse('argumentos inválidos');
   }
-  const field = (key: string) => {
+  const field = (key: string, max = 200) => {
     const value = args[key];
-    return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
   };
+  const profile = PROFILE.map(([key, label]) => field(key) && `${label}: ${field(key)}`).filter(Boolean);
+  const summary = profile.length ? profile.join('\n') : null;
+
+  if (call.function.name === 'encaminhar_gustavo') {
+    const motivo = field('motivo');
+    const resumo = field('resumo', 500);
+    if (!(motivo in REASONS) || !resumo) return refuse('informe motivo e resumo');
+    const created = await db.addNotice(conversationId, `recado:${motivo}`, (phone) =>
+      [
+        REASONS[motivo],
+        resumo,
+        field('nome') && `Cliente: ${field('nome')}`,
+        field('negocio') && `Negócio: ${field('negocio')}`,
+        summary,
+        `WhatsApp: wa.me/${phone}`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    );
+    return {
+      ok: true,
+      result: { ok: true, ja_registrado_antes: !created, avise_o_cliente: 'Deixei registrado para o Gustavo, ele vai ver.' },
+    };
+  }
 
   if (call.function.name === 'cancelar_reuniao') {
-    const ok = await db.cancelMeeting(conversationId, (m, phone) => notice('cancelada', m, phone, m.startsAt));
+    const ok = await db.cancelMeeting(conversationId, (m, phone) => meetingNotice('cancelada', m, phone, m.startsAt));
     if (!ok) return refuse('não há reunião marcada');
     return { ok, result: { ok }, fallback: 'Sua reunião foi cancelada. Se quiser marcar de novo, é só me chamar.' };
   }
   if (call.function.name !== 'marcar_reuniao') return refuse('função desconhecida');
 
-  const info = { name: field('nome'), business: field('negocio'), need: field('necessidade') };
-  if (!info.name || !info.business || !info.need) return refuse('faltam nome, negócio ou necessidade; pergunte ao cliente');
+  const format = ({ whatsapp: 'WHATSAPP', meet: 'MEET' } as const)[field('formato').toLowerCase() as 'whatsapp' | 'meet'];
+  const name = field('nome');
+  const business = field('negocio');
+  const need = field('necessidade');
+  if (!name || !business || !need) return refuse('faltam nome, negócio ou necessidade; pergunte ao cliente');
+  if (!format) return refuse('falta o formato; pergunte se prefere ligação no WhatsApp ou Google Meet');
   const slot = parseSlot(field('data'), field('hora'), new Date());
   if (!slot.ok) return refuse(slot.reason);
 
+  const info = { name, business, need, format, summary };
   const status = await db.bookMeeting(conversationId, slot.at, info, (kind, phone, previous) =>
-    notice(kind, info, phone, slot.at, previous),
+    meetingNotice(kind, info, phone, slot.at, previous),
   );
   if (status === 'ocupado') return refuse('horário já ocupado; ofereça outro');
   const quando = describe(slot.at);
+  const comoSera =
+    format === 'MEET'
+      ? 'O Gustavo vai te mandar o link do Google Meet aqui pelo WhatsApp antes da reunião.'
+      : 'O Gustavo vai te ligar aqui pelo WhatsApp, deste mesmo número.';
   return {
     ok: true,
-    result: { ok: true, situacao: status, quando },
-    fallback: `Reunião marcada para ${quando}! O Gustavo vai te ligar neste WhatsApp.`,
+    result: { ok: true, situacao: status, quando, formato: field('formato').toLowerCase(), avise_o_cliente: comoSera },
+    fallback: `Reunião marcada para ${quando}! ${comoSera}`,
   };
 }
 
@@ -111,7 +228,8 @@ export async function answer(conversationId: number, chat: ChatMessage[], hooks:
     ...chat,
   ];
   let fallback: string | undefined;
-  let corrected = false;
+  let forwarded = false;
+  let corrections = 0;
 
   for (let step = 0; step < MAX_STEPS; step++) {
     let reply: AIMessage;
@@ -129,6 +247,7 @@ export async function answer(conversationId: number, chat: ChatMessage[], hooks:
       for (const call of reply.tool_calls) {
         const outcome = await runTool(call, conversationId);
         fallback = outcome.fallback ?? fallback;
+        if (call.function.name === 'encaminhar_gustavo' && outcome.ok) forwarded = true;
         hooks.onTool(call.function.name, outcome.ok);
         messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(outcome.result) });
       }
@@ -136,15 +255,30 @@ export async function answer(conversationId: number, chat: ChatMessage[], hooks:
     }
 
     const text = reply.content!.trim();
-    if (!CLAIMS_BOOKING.test(text) || fallback || (await db.currentMeeting(conversationId))) return text;
-    // Disse que marcou sem marcar: uma chance de corrigir, depois uma pergunta neutra.
-    if (corrected) return 'Para eu marcar sua reunião com o Gustavo, qual dia e horário ficam melhores para você?';
-    corrected = true;
-    messages.push(reply, {
-      role: 'user',
-      content:
-        '[sistema] Nenhuma reunião foi marcada. Se já tem nome, negócio, necessidade, dia e hora, use marcar_reuniao agora; senão, pergunte o que falta. Não diga que está marcada.',
-    });
+    // Com reunião marcada de verdade, o Gustavo vai ligar mesmo: aí a frase não é promessa falsa.
+    const hasMeeting = !!fallback || !!(await db.currentMeeting(conversationId));
+    const issue: Issue | null =
+      CLAIMS_BOOKING.test(text) && !hasMeeting
+        ? 'reuniao'
+        : CLAIMS_FORWARD.test(text) && !forwarded && !hasMeeting
+          ? 'recado'
+          : PROMISES.test(text) && !hasMeeting
+          ? 'promessa'
+          : isTooLong(text)
+            ? 'longa'
+            : null;
+    if (!issue) return text;
+    if (corrections >= MAX_CORRECTIONS) {
+      // Texto longo ainda serve; mentira não: vai uma frase neutra.
+      if (issue === 'longa') return text;
+      if (issue === 'reuniao') return 'Para eu marcar sua conversa com o Gustavo, qual dia e horário ficam melhores para você?';
+      if (issue === 'recado') return 'Quer que eu deixe isso registrado para o Gustavo?';
+      return forwarded
+        ? 'Deixei registrado para o Gustavo, ele vai ver. Se quiser, também posso marcar uma conversa com ele.'
+        : 'Se quiser, posso marcar uma conversa rápida com o Gustavo. Que dia fica melhor para você?';
+    }
+    corrections++;
+    messages.push(reply, { role: 'user', content: CORRECTIONS[issue] });
   }
   if (fallback) return fallback;
   throw new Error('IA não concluiu a resposta');

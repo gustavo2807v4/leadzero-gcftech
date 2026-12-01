@@ -1,0 +1,142 @@
+@import 'tailwindcss';
+
+/* Tokens por papel; o tema escuro tem seus próprios valores, não uma inversão automática. */
+:root {
+  color-scheme: light;
+  --bg: #f6f8fb;
+  --surface: #ffffff;
+  --surface-2: #f1f4f9;
+  --border: #e3e8f0;
+  --text: #0f172a;
+  --text-2: #475569;
+  --text-3: #64748b;
+  --primary: #2563eb;
+  --primary-soft: #e8efff;
+  --on-primary: #ffffff;
+  --good: #047857;
+  --good-soft: #e3f6ee;
+  --warn: #b45309;
+  --warn-soft: #fdf1dc;
+  --bad: #c62828;
+  --bad-soft: #fdeaea;
+  --bubble-in: #ffffff;
+  --bubble-out: #e3f6ee;
+  --bubble-human: #e8efff;
+  --chat-bg: #eef2f7;
+  --series-1: #257de0;
+  --series-2: #00b894;
+  --grid: #e7ebf1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme='light'])) {
+    color-scheme: dark;
+    --bg: #0b1120;
+    --surface: #111a2e;
+    --surface-2: #17223a;
+    --border: #22304b;
+    --text: #e8edf6;
+    --text-2: #a7b3c7;
+    --text-3: #8392ab;
+    --primary: #5b8cff;
+    --primary-soft: #1a2a52;
+    --on-primary: #0b1120;
+    --good: #34d399;
+    --good-soft: #0f2f28;
+    --warn: #fbbf24;
+    --warn-soft: #33270c;
+    --bad: #f87171;
+    --bad-soft: #3a1717;
+    --bubble-in: #17223a;
+    --bubble-out: #0f3a30;
+    --bubble-human: #1d2d57;
+    --chat-bg: #0d1526;
+    --series-1: #338ced;
+    --series-2: #00a888;
+    --grid: #1c2740;
+  }
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0b1120;
+  --surface: #111a2e;
+  --surface-2: #17223a;
+  --border: #22304b;
+  --text: #e8edf6;
+  --text-2: #a7b3c7;
+  --text-3: #8392ab;
+  --primary: #5b8cff;
+  --primary-soft: #1a2a52;
+  --on-primary: #0b1120;
+  --good: #34d399;
+  --good-soft: #0f2f28;
+  --warn: #fbbf24;
+  --warn-soft: #33270c;
+  --bad: #f87171;
+  --bad-soft: #3a1717;
+  --bubble-in: #17223a;
+  --bubble-out: #0f3a30;
+  --bubble-human: #1d2d57;
+  --chat-bg: #0d1526;
+  --series-1: #338ced;
+  --series-2: #00a888;
+  --grid: #1c2740;
+}
+
+@theme inline {
+  --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--border);
+  --color-ink: var(--text);
+  --color-ink-2: var(--text-2);
+  --color-ink-3: var(--text-3);
+  --color-primary: var(--primary);
+  --color-primary-soft: var(--primary-soft);
+  --color-on-primary: var(--on-primary);
+  --color-good: var(--good);
+  --color-good-soft: var(--good-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-bubble-in: var(--bubble-in);
+  --color-bubble-out: var(--bubble-out);
+  --color-bubble-human: var(--bubble-human);
+  --color-chat: var(--chat-bg);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+/* Faixa do almoço na agenda */
+.lunch {
+  background: repeating-linear-gradient(135deg, var(--surface-2) 0 6px, transparent 6px 12px);
+}
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}

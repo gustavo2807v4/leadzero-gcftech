@@ -95,7 +95,7 @@ export async function bookMeeting(
     // Reunião e aviso juntos: não existe reunião sem aviso, nem aviso de reunião que não foi gravada.
     await prisma.$transaction(async (tx) => {
       if (current) {
-        await tx.meeting.update({ where: { id: current.id }, data: { startsAt: at, slot: at, ...info } });
+        await tx.meeting.update({ where: { id: current.id }, data: { startsAt: at, slot: at, ...info, remindedAt: null } });
       } else {
         await tx.meeting.create({ data: { conversationId, startsAt: at, slot: at, ...info } });
       }
@@ -142,4 +142,24 @@ export function pendingNotices() {
 
 export async function noticeSent(id: number): Promise<void> {
   await prisma.notice.update({ where: { id }, data: { sentAt: new Date() } });
+}
+
+/** Reuniões que começam até `until` e ainda não tiveram lembrete. */
+export function meetingsToRemind(until: Date) {
+  return prisma.meeting.findMany({
+    where: { remindedAt: null, slot: { gt: new Date(), lte: until } },
+    orderBy: { slot: 'asc' },
+    select: { id: true, conversationId: true, slot: true, name: true, format: true, conversation: { select: { phone: true } } },
+  });
+}
+
+/** Marca o lembrete como enviado; false se outra rodada já pegou ou a reunião mudou de horário. */
+export async function claimReminder(id: number, slot: Date): Promise<boolean> {
+  const { count } = await prisma.meeting.updateMany({ where: { id, slot, remindedAt: null }, data: { remindedAt: new Date() } });
+  return count === 1;
+}
+
+/** O envio falhou: a próxima rodada tenta de novo. */
+export async function releaseReminder(id: number): Promise<void> {
+  await prisma.meeting.update({ where: { id }, data: { remindedAt: null } });
 }

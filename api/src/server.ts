@@ -5,9 +5,10 @@ import { config, isAllowed } from './config.js';
 import * as db from './db.js';
 import { findPhoneByLid, parseItem, sendText, type Incoming, type WebhookBody } from './evolution.js';
 import { flushNotices, noticeIds } from './notices.js';
+import { dueReminders } from './reminders.js';
 
 const MAX_AGE_MS = 120_000;
-const NOTICE_INTERVAL_MS = 60_000;
+const TICK_MS = 60_000;
 
 /** Uma resposta por vez por número, para manter a ordem da conversa. */
 const queues = new Map<string, Promise<void>>();
@@ -51,6 +52,19 @@ function sendNotices(): void {
     .catch((err: unknown) => logError(null, err, 'falha ao avisar reunião'));
 }
 
+/** Envia e grava como mensagem da IA; o eco que chega no webhook é reconhecido pelo id. */
+async function sendAsAI(number: string, conversationId: number, text: string): Promise<void> {
+  const send = sendText(number, text).then((waId) =>
+    db.saveMessage(conversationId, { waId, author: 'AI', text, sentAt: new Date() }),
+  );
+  sending.set(number, send);
+  try {
+    await send;
+  } finally {
+    sending.delete(number);
+  }
+}
+
 async function reply(number: string, conversationId: number): Promise<void> {
   if (await db.isHumanMode(conversationId)) {
     app.log.info({ to: mask(number) }, 'modo humano: IA em silêncio');
@@ -79,23 +93,15 @@ async function reply(number: string, conversationId: number): Promise<void> {
     app.log.info({ to: mask(number) }, 'modo humano: resposta descartada');
     return;
   }
-  const send = sendText(number, text).then((waId) =>
-    db.saveMessage(conversationId, { waId, author: 'AI', text, sentAt: new Date() }),
-  );
-  sending.set(number, send);
-  try {
-    await send;
-  } finally {
-    sending.delete(number);
-  }
+  await sendAsAI(number, conversationId, text);
   answered.set(conversationId, pending.lastId);
   app.log.info({ to: mask(number), aiMs, chars: text.length }, 'resposta enviada');
 }
 
-function enqueue(number: string, conversationId: number): void {
+function enqueue(number: string, task: () => Promise<void>, failure = 'falha ao responder'): void {
   const next = (queues.get(number) ?? Promise.resolve())
-    .then(() => reply(number, conversationId))
-    .catch((err: unknown) => logError(number, err, 'falha ao responder'));
+    .then(task)
+    .catch((err: unknown) => logError(number, err, failure));
   queues.set(number, next);
   void next.then(() => {
     if (queues.get(number) === next) queues.delete(number);
@@ -131,7 +137,7 @@ async function handleCustomer(number: string, msg: Incoming, sentAt: Date): Prom
   // Mensagens acumuladas enquanto o serviço esteve fora entram no histórico, sem resposta.
   // Mídia segue para a IA como rótulo ("[áudio]"): o prompt diz para pedir que o cliente escreva.
   if (Date.now() - sentAt.getTime() > MAX_AGE_MS) return;
-  enqueue(number, conversationId);
+  enqueue(number, () => reply(number, conversationId));
 }
 
 async function handle(msg: Incoming): Promise<void> {
@@ -182,13 +188,46 @@ app.post<{ Body: WebhookBody | null }>('/webhook', async (req) => {
   return { ok: true };
 });
 
-// Reenvia avisos que falharam, inclusive depois de um reinício.
-const noticeTimer = setInterval(sendNotices, NOTICE_INTERVAL_MS);
+/** Lembrete ao cliente antes da reunião, na mesma fila das respostas para não embaralhar a conversa. */
+let remindersRunning = false;
+async function sendReminders(): Promise<void> {
+  if (remindersRunning) return;
+  remindersRunning = true;
+  try {
+    for (const r of await dueReminders()) {
+      enqueue(
+        r.number,
+        async () => {
+          try {
+            await sendAsAI(r.number, r.conversationId, r.text);
+            app.log.info({ to: mask(r.number) }, 'lembrete de reunião enviado');
+          } catch (err) {
+            await db.releaseReminder(r.meetingId);
+            throw err;
+          }
+        },
+        'falha ao enviar lembrete',
+      );
+    }
+  } catch (err) {
+    logError(null, err, 'falha ao buscar lembretes');
+  } finally {
+    remindersRunning = false;
+  }
+}
+
+function tick(): void {
+  // Reenvia avisos que falharam, inclusive depois de um reinício.
+  sendNotices();
+  void sendReminders();
+}
+
+const timer = setInterval(tick, TICK_MS);
 app.addHook('onClose', () => {
-  clearInterval(noticeTimer);
+  clearInterval(timer);
   return db.closeDb();
 });
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => void app.close());
 
 await app.listen({ host: '0.0.0.0', port: config.port });
-sendNotices();
+tick();

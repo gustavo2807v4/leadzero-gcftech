@@ -34,6 +34,54 @@ const addDays = (date: string, days: number) =>
   new Date(Date.parse(`${date}T12:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 const isWeekend = (date: string) => [0, 6].includes(new Date(`${date}T12:00:00Z`).getUTCDay());
 
+const FIXED_HOLIDAYS: Record<string, string> = {
+  '01-01': 'Confraternização Universal',
+  '04-21': 'Tiradentes',
+  '05-01': 'Dia do Trabalho',
+  '09-07': 'Independência',
+  '10-12': 'Nossa Senhora Aparecida',
+  '11-02': 'Finados',
+  '11-15': 'Proclamação da República',
+  '11-20': 'Consciência Negra',
+  '12-25': 'Natal',
+};
+
+/** Domingo de Páscoa (algoritmo de Meeus/Jones/Butcher). */
+function easter(year: number): string {
+  const a = year % 19, b = Math.floor(year / 100), c = year % 100;
+  const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** DAYS_OFF="2026-12-24,2027-01-04..2027-01-08": folgas e férias do Gustavo, além dos feriados. */
+function daysOff(): Set<string> {
+  const days = new Set<string>();
+  for (const item of (process.env.DAYS_OFF ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
+    const [from, to = from] = item.split('..').map((s) => s.trim()) as [string, string?];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) continue;
+    for (let d = from, n = 0; d <= to && n < 366; d = addDays(d, 1), n++) days.add(d);
+  }
+  return days;
+}
+const OFF = daysOff();
+
+/** Nome do feriado nacional (ou "folga") em que não há reunião, ou null. */
+export function holiday(date: string): string | null {
+  const fixed = FIXED_HOLIDAYS[date.slice(5)];
+  if (fixed) return fixed;
+  const e = easter(Number(date.slice(0, 4)));
+  const moving: Record<string, string> = {
+    [addDays(e, -48)]: 'Carnaval',
+    [addDays(e, -47)]: 'Carnaval',
+    [addDays(e, -2)]: 'Sexta-feira Santa',
+    [addDays(e, 60)]: 'Corpus Christi',
+  };
+  return moving[date] ?? (OFF.has(date) ? 'folga' : null);
+}
+
 export type Slot = { ok: true; at: Date } | { ok: false; reason: string };
 
 export function parseSlot(date: string, time: string, now: Date): Slot {
@@ -46,6 +94,8 @@ export function parseSlot(date: string, time: string, now: Date): Slot {
     return { ok: false, reason: `só é possível marcar nos próximos ${MAX_DAYS_AHEAD} dias` };
   }
   if (isWeekend(date)) return { ok: false, reason: 'não há reunião aos sábados e domingos' };
+  const off = holiday(date);
+  if (off) return { ok: false, reason: `${off === 'folga' ? 'o Gustavo não atende' : `é feriado (${off})`} neste dia; ofereça outro dia` };
   const [h, m] = time.split(':').map(Number) as [number, number];
   const minutes = h * 60 + m;
   if (minutes < OPEN_MIN || minutes + SLOT_MIN > CLOSE_MIN) {
@@ -65,12 +115,22 @@ export function listDays(now: Date, taken: Date[]): string {
   for (let i = 1; i <= LISTED_DAYS; i++) {
     const date = addDays(today, i);
     if (isWeekend(date)) continue;
-    const busy = taken.filter((t) => isoDate(t) === date).map(localTime).sort();
     const label = dayFmt.format(toInstant(date, '12:00')!);
+    const off = holiday(date);
+    if (off) {
+      lines.push(`- ${label} (${date}): ${off === 'folga' ? 'Gustavo de folga' : `feriado (${off})`}, sem reuniões`);
+      continue;
+    }
+    const busy = taken.filter((t) => isoDate(t) === date).map(localTime).sort();
     lines.push(`- ${label} (${date}): ${busy.length ? `ocupado ${busy.join(', ')}` : 'livre'}`);
   }
   return lines.join('\n');
 }
+
+/** Lembrete ao cliente: 2 horas antes, nunca antes das 08:00 (reuniões das 9h recebem às 8h). */
+export const REMINDER_MS = 2 * 3_600_000;
+export const canRemindNow = (now: Date) => localTime(now) >= '08:00';
+export const localHour = localTime;
 
 const WEEKDAYS = ['domingo', 'segunda', 'terca', 'quarta', 'quinta', 'sexta', 'sabado'];
 export const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();

@@ -47,6 +47,8 @@ model Meeting {
   format         MeetingFormat @default(WHATSAPP)
   /// O que a IA registrou do lead (empresa, cargo, objetivo...), uma linha por campo.
   summary        String?
+  /// Quando o lembrete foi enviado ao cliente; volta a null se a reunião mudar de horário.
+  remindedAt     DateTime?     @db.Timestamptz(3)
   createdAt      DateTime      @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
 

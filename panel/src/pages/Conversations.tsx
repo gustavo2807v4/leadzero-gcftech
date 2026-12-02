@@ -2,7 +2,7 @@ import { Bot, CalendarCheck, CalendarClock, CalendarX, Hand, Megaphone, Mic, Pho
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Avatar, Pill, StageBadge } from '../components/ui';
 import type { Conversation, Dataset, Message } from '../data/types';
-import { fmtAgo, fmtDay, fmtHour, sameDay } from '../lib/format';
+import { fmtAgo, fmtDay, fmtHour, fmtPhone, sameDay } from '../lib/format';
 
 const FILTERS = [
   { key: 'todas', label: 'Todas' },
@@ -19,11 +19,22 @@ function preview(m: Message): string {
   return who + (m.text === '[áudio]' ? 'Mensagem de voz' : m.text);
 }
 
-export function Conversations({ data, selectedId }: { data: Dataset; selectedId?: string }) {
+export function Conversations({
+  data,
+  selectedId,
+  onHuman,
+}: {
+  data: Dataset;
+  selectedId?: string;
+  /** Dados reais: pausa ou devolve a conversa para a IA no servidor. Na demonstração fica só no navegador. */
+  onHuman?: (conversationId: string, human: boolean) => Promise<void>;
+}) {
   const [filter, setFilter] = useState<Filter>('todas');
   const [query, setQuery] = useState('');
-  // Pausas feitas pelo painel nesta sessão (demonstração: não sai do navegador).
+  // Pausas feitas pelo painel nesta sessão, até os dados serem recarregados.
   const [paused, setPaused] = useState<Record<string, Date | null>>({});
+  // Dados novos do servidor já trazem o estado certo.
+  useEffect(() => setPaused({}), [data]);
   const humanUntil = (c: Conversation) => (c.id in paused ? paused[c.id] : c.humanUntil) ?? null;
   const isHuman = (c: Conversation) => !!humanUntil(c) && humanUntil(c)! > data.now;
 
@@ -38,14 +49,41 @@ export function Conversations({ data, selectedId }: { data: Dataset; selectedId?
     });
   }, [data, filter, query, paused]);
 
-  const selected = data.conversations.find((c) => c.id === selectedId) ?? data.conversations.find((c) => c.id === 'c1')!;
-  const meeting = data.meetings.find((m) => m.conversationId === selected.id && m.startsAt > data.now);
-  const human = isHuman(selected);
+  const selected =
+    data.conversations.find((c) => c.id === selectedId) ?? data.conversations.find((c) => c.id === 'c1') ?? data.conversations[0];
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
 
   const chatEnd = useRef<HTMLDivElement>(null);
   useEffect(() => {
     chatEnd.current?.scrollIntoView({ block: 'end' });
-  }, [selected.id]);
+    setError('');
+  }, [selected?.id]);
+
+  if (!selected) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+        <h1 className="text-[20px] font-bold tracking-tight">Conversas</h1>
+        <p className="text-[13.5px] text-ink-3">Nenhuma conversa ainda. Quando alguém mandar mensagem no WhatsApp, ela aparece aqui.</p>
+      </div>
+    );
+  }
+  const meeting = data.meetings.find((m) => m.conversationId === selected.id && m.startsAt > data.now);
+  const human = isHuman(selected);
+
+  async function toggleHuman() {
+    const id = selected!.id;
+    setBusy(true);
+    setError('');
+    try {
+      await onHuman?.(id, !human);
+      setPaused((p) => ({ ...p, [id]: human ? null : new Date(Date.now() + 12 * 3600_000) }));
+    } catch {
+      setError('Não foi possível alterar. Tente de novo.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div className="grid h-full min-h-[640px] grid-cols-1 md:grid-cols-[320px_1fr] 2xl:grid-cols-[340px_1fr_320px]">
@@ -121,7 +159,7 @@ export function Conversations({ data, selectedId }: { data: Dataset; selectedId?
           <div className="min-w-0">
             <div className="truncate text-[15px] font-semibold">{selected.name}</div>
             <div className="truncate text-[12.5px] text-ink-3">
-              {selected.business} · {selected.phone}
+              {[selected.business, fmtPhone(selected.phone)].filter(Boolean).join(' · ')}
             </div>
           </div>
           <div className="ml-auto flex items-center gap-2">
@@ -134,9 +172,11 @@ export function Conversations({ data, selectedId }: { data: Dataset; selectedId?
                 <Bot size={12} aria-hidden /> IA atendendo
               </Pill>
             )}
+            {error && <span className="text-[12px] text-bad">{error}</span>}
             <button
-              onClick={() => setPaused((p) => ({ ...p, [selected.id]: human ? null : new Date(data.now.getTime() + 12 * 3600_000) }))}
-              className="cursor-pointer rounded-lg border border-line px-3 py-1.5 text-[12.5px] font-semibold text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+              onClick={toggleHuman}
+              disabled={busy}
+              className="cursor-pointer rounded-lg disabled:cursor-wait disabled:opacity-60 border border-line px-3 py-1.5 text-[12.5px] font-semibold text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
             >
               {human ? 'Devolver para a IA' : 'Assumir conversa'}
             </button>
@@ -235,7 +275,7 @@ export function Conversations({ data, selectedId }: { data: Dataset; selectedId?
         <div className="mt-5">
           <div className="text-[12px] font-semibold tracking-wide text-ink-3 uppercase">Resumo do lead</div>
           <dl className="mt-2 space-y-2.5">
-            {Object.entries({ Segmento: selected.segment, ...(meeting?.summary ?? {}) }).map(([k, v]) => (
+            {Object.entries({ Segmento: selected.segment, ...(meeting?.summary ?? {}) }).filter(([, v]) => v).map(([k, v]) => (
               <div key={k}>
                 <dt className="text-[12px] text-ink-3">{k}</dt>
                 <dd className="text-[13px] text-ink">{v}</dd>

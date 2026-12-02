@@ -379,6 +379,7 @@ export function buildDemo(): Dataset {
     ],
     aiResponseSeconds: 2.1,
     afterHoursShare: 0.38,
+    previous: previousPeriod,
   };
 }
 

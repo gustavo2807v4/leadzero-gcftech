@@ -22,7 +22,7 @@ export type Meeting = {
   summary: Record<string, string>;
 };
 
-export type NoticeKind = 'reuniao' | 'pedido_de_contato' | 'reclamacao' | 'duvida' | 'negociacao';
+export type NoticeKind = 'reuniao' | 'pedido_de_contato' | 'reclamacao' | 'duvida' | 'negociacao' | 'outro';
 export type Notice = {
   id: string;
   conversationId: string;
@@ -58,4 +58,6 @@ export type Dataset = {
   funnel: { label: string; value: number }[];
   aiResponseSeconds: number;
   afterHoursShare: number;
+  /** Os 14 dias anteriores, para comparar. */
+  previous: { leads: number; meetings: number; aiResponseSeconds: number };
 };

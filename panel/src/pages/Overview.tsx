@@ -2,7 +2,6 @@ import { CalendarCheck, Clock3, Megaphone, MessageCircleWarning, MoonStar, Perce
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import type { TooltipProps } from 'recharts';
 import { Avatar, Card, DemoBadge, KpiTile, PageHeader, Pill } from '../components/ui';
-import { previousPeriod } from '../data/demo';
 import type { Dataset, NoticeKind } from '../data/types';
 import { delta, fmtAgo, fmtDay, fmtHour, fmtShortDay, pct } from '../lib/format';
 
@@ -37,15 +36,17 @@ const NOTICE_ICON: Record<NoticeKind, { icon: typeof Megaphone; tone: 'good' | '
   reclamacao: { icon: MessageCircleWarning, tone: 'bad' },
   duvida: { icon: MessageCircleWarning, tone: 'warn' },
   negociacao: { icon: Megaphone, tone: 'warn' },
+  outro: { icon: Megaphone, tone: 'primary' },
 };
 const TONE_BG = { good: 'bg-good-soft text-good', primary: 'bg-primary-soft text-primary', bad: 'bg-bad-soft text-bad', warn: 'bg-warn-soft text-warn' };
 
-export function Overview({ data }: { data: Dataset }) {
+export function Overview({ data, demo }: { data: Dataset; demo: boolean }) {
+  const previousPeriod = data.previous;
   const leads = data.daily.reduce((n, d) => n + d.leads, 0);
   const booked = data.daily.reduce((n, d) => n + d.meetings, 0);
-  const conversion = booked / leads;
-  const prevConversion = previousPeriod.meetings / previousPeriod.leads;
-  const top = data.funnel[0]!.value;
+  const conversion = leads ? booked / leads : 0;
+  const prevConversion = previousPeriod.leads ? previousPeriod.meetings / previousPeriod.leads : 0;
+  const top = data.funnel[0]!.value || 1;
   const upcoming = data.meetings.filter((m) => m.startsAt > data.now).slice(0, 5);
 
   return (
@@ -53,18 +54,18 @@ export function Overview({ data }: { data: Dataset }) {
       <PageHeader
         title="Visão geral"
         subtitle={`Últimos 14 dias · ${fmtShortDay(data.daily[0]!.day)} a ${fmtShortDay(data.now)}`}
-        right={<DemoBadge />}
+        right={demo ? <DemoBadge /> : undefined}
       />
 
       <div className="grid gap-4 px-6 sm:grid-cols-2 xl:grid-cols-4 lg:px-8">
-        <KpiTile icon={UserPlus} label="Leads novos" value={String(leads)} change={delta(leads, previousPeriod.leads)} hint={`${previousPeriod.leads} nos 14 dias anteriores`} />
-        <KpiTile icon={CalendarCheck} label="Reuniões marcadas pela IA" value={String(booked)} change={delta(booked, previousPeriod.meetings)} hint={`${previousPeriod.meetings} nos 14 dias anteriores`} />
-        <KpiTile icon={Percent} label="Conversão em reunião" value={pct(conversion)} change={delta(conversion, prevConversion)} hint={`Era ${pct(prevConversion)} no período anterior`} />
+        <KpiTile icon={UserPlus} label="Leads novos" value={String(leads)} change={previousPeriod.leads ? delta(leads, previousPeriod.leads) : undefined} hint={`${previousPeriod.leads} nos 14 dias anteriores`} />
+        <KpiTile icon={CalendarCheck} label="Reuniões marcadas pela IA" value={String(booked)} change={previousPeriod.meetings ? delta(booked, previousPeriod.meetings) : undefined} hint={`${previousPeriod.meetings} nos 14 dias anteriores`} />
+        <KpiTile icon={Percent} label="Conversão em reunião" value={pct(conversion)} change={prevConversion ? delta(conversion, prevConversion) : undefined} hint={previousPeriod.leads ? `Era ${pct(prevConversion)} no período anterior` : 'Sem período anterior para comparar'} />
         <KpiTile
           icon={Zap}
           label="Tempo de resposta da IA"
           value={`${data.aiResponseSeconds.toLocaleString('pt-BR')} s`}
-          change={delta(data.aiResponseSeconds, previousPeriod.aiResponseSeconds)}
+          change={previousPeriod.aiResponseSeconds ? delta(data.aiResponseSeconds, previousPeriod.aiResponseSeconds) : undefined}
           goodWhenUp={false}
           hint="Média por mensagem, 24 horas por dia"
         />
@@ -136,6 +137,7 @@ export function Overview({ data }: { data: Dataset }) {
       <div className="mt-4 grid gap-4 px-6 lg:px-8 xl:grid-cols-2">
         <Card title="Próximas reuniões" action={<a href="#/agenda" className="text-[13px] font-semibold text-primary hover:underline">Ver agenda</a>}>
           <ul className="divide-y divide-line px-2 pb-2">
+            {!upcoming.length && <li className="px-3 py-8 text-center text-[13px] text-ink-3">Nenhuma reunião marcada.</li>}
             {upcoming.map((m) => (
               <li key={m.id}>
                 <a href={`#/conversas/${m.conversationId}`} className="flex items-center gap-3 rounded-xl px-3 py-3 transition-colors hover:bg-surface-2">
@@ -166,6 +168,7 @@ export function Overview({ data }: { data: Dataset }) {
 
         <Card title="Avisos enviados para você" action={<span className="inline-flex items-center gap-1 text-[12.5px] text-ink-3"><Clock3 size={13} aria-hidden /> no seu WhatsApp</span>}>
           <ul className="divide-y divide-line px-2 pb-2">
+            {!data.notices.length && <li className="px-3 py-8 text-center text-[13px] text-ink-3">Nenhum aviso ainda.</li>}
             {data.notices.slice(0, 5).map((n) => {
               const { icon: Icon, tone } = NOTICE_ICON[n.kind];
               return (

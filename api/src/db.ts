@@ -163,3 +163,29 @@ export async function claimReminder(id: number, slot: Date): Promise<boolean> {
 export async function releaseReminder(id: number): Promise<void> {
   await prisma.meeting.update({ where: { id }, data: { remindedAt: null } });
 }
+
+/** Tudo o que o painel mostra. Volume pequeno (um negócio, poucos leads por dia). */
+export async function panelRows() {
+  const [conversations, messages, meetings, notices] = await Promise.all([
+    prisma.conversation.findMany({ select: { id: true, phone: true, name: true, humanUntil: true, createdAt: true } }),
+    prisma.message.findMany({ select: { id: true, conversationId: true, author: true, text: true, sentAt: true } }),
+    prisma.meeting.findMany({
+      select: { id: true, conversationId: true, startsAt: true, slot: true, name: true, business: true, need: true, format: true, summary: true, createdAt: true },
+    }),
+    prisma.notice.findMany({ select: { id: true, conversationId: true, kind: true, text: true, createdAt: true } }),
+  ]);
+  return { conversations, messages, meetings, notices };
+}
+
+export async function panelPasswordHash(): Promise<string | null> {
+  const row = await prisma.panelAccount.findUnique({ where: { id: 1 }, select: { passwordHash: true } });
+  return row?.passwordHash ?? null;
+}
+
+export async function setPanelPassword(passwordHash: string): Promise<void> {
+  await prisma.panelAccount.upsert({ where: { id: 1 }, create: { id: 1, passwordHash }, update: { passwordHash } });
+}
+
+export async function conversationExists(id: number): Promise<boolean> {
+  return !!(await prisma.conversation.findUnique({ where: { id }, select: { id: true } }));
+}

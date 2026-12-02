@@ -18,6 +18,24 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+  panel:
+    container_name: leadzero_panel
+    build: ./panel
+    restart: always
+    mem_limit: 64m
+    read_only: true
+    tmpfs:
+      - /tmp
+    # Só o Caddy do próprio servidor acessa (leadzero.gcftech.cloud); nada aberto para fora.
+    ports:
+      - "127.0.0.1:3400:8080"
+    networks:
+      - evolution
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 networks:
   evolution:
     name: evolution_default

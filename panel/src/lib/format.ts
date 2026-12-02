@@ -28,6 +28,12 @@ export function initials(name: string): string {
   return ((parts[0]?.[0] ?? '') + (parts.at(-1)?.[0] ?? '')).toUpperCase();
 }
 
+/** "5511988887777" -> "+55 11 98888-7777" (só celular/fixo do Brasil; o resto fica como veio). */
+export function fmtPhone(phone: string): string {
+  const m = /^55(\d{2})(\d{4,5})(\d{4})$/.exec(phone);
+  return m ? `+55 ${m[1]} ${m[2]}-${m[3]}` : phone;
+}
+
 export function delta(current: number, previous: number): number {
   return previous ? (current - previous) / previous : 0;
 }

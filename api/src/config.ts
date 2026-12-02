@@ -23,6 +23,9 @@ export const config = {
   notifyNumber: process.env.NOTIFY_NUMBER?.trim() || undefined,
   /** Quanto tempo a IA fica calada depois da última mensagem de uma pessoa da equipe. */
   humanPauseMs: (Number(process.env.HUMAN_PAUSE_HOURS) || 12) * 3_600_000,
+  /** Assina as sessões do painel. Vazio = API do painel desligada. */
+  panelSessionSecret: process.env.PANEL_SESSION_SECRET?.trim() || undefined,
+  panelPort: Number(process.env.PANEL_PORT) || 3001,
 };
 
 /** Vazio = ninguém (padrão seguro). "*" = todos. */

@@ -1,9 +1,15 @@
-import { Bot, CalendarDays, LayoutDashboard, MessagesSquare, Moon, Sun } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { Bot, CalendarDays, LayoutDashboard, LogOut, MessagesSquare, Moon, Sun } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { buildDemo } from './data/demo';
+import { hasSession, loadData, login, logout, setHuman, Unauthorized } from './data/live';
+import type { Dataset } from './data/types';
 import { Agenda } from './pages/Agenda';
 import { Conversations } from './pages/Conversations';
+import { Login } from './pages/Login';
 import { Overview } from './pages/Overview';
+
+const REFRESH_MS = 60_000;
+const isDemo = () => location.pathname.replace(/\/+$/, '') === '/demo';
 
 type Route = { page: 'overview' | 'conversas' | 'agenda'; id?: string };
 
@@ -50,7 +56,92 @@ const NAV = [
 ] as const;
 
 export function App() {
+  return isDemo() ? <DemoApp /> : <LiveApp />;
+}
+
+function DemoApp() {
   const data = useMemo(buildDemo, []);
+  return <Shell data={data} demo />;
+}
+
+/** Dados reais: pede login, carrega e atualiza a cada minuto. */
+function LiveApp() {
+  const [state, setState] = useState<'checking' | 'login' | 'ready' | 'error'>('checking');
+  const [data, setData] = useState<Dataset | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      setData(await loadData());
+      setState('ready');
+    } catch (err) {
+      setState(err instanceof Unauthorized ? 'login' : (s) => (s === 'ready' ? s : 'error'));
+    }
+  }, []);
+
+  useEffect(() => {
+    hasSession()
+      .then((ok) => (ok ? refresh() : setState('login')))
+      .catch(() => setState('error'));
+  }, [refresh]);
+
+  useEffect(() => {
+    if (state !== 'ready') return;
+    const timer = setInterval(() => document.visibilityState === 'visible' && void refresh(), REFRESH_MS);
+    const onFocus = () => void refresh();
+    addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(timer);
+      removeEventListener('focus', onFocus);
+    };
+  }, [state, refresh]);
+
+  if (state === 'login') {
+    return (
+      <Login
+        onLogin={async (password) => {
+          const err = await login(password);
+          if (!err) await refresh();
+          return err;
+        }}
+      />
+    );
+  }
+  if (state === 'error') {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+        <p className="text-[14px] text-ink-2">Não foi possível carregar o painel.</p>
+        <button onClick={() => location.reload()} className="cursor-pointer rounded-xl bg-primary px-4 py-2 text-[13.5px] font-semibold text-on-primary">
+          Tentar de novo
+        </button>
+      </div>
+    );
+  }
+  if (!data) return <div className="flex h-full items-center justify-center text-[13.5px] text-ink-3">Carregando…</div>;
+  return (
+    <Shell
+      data={data}
+      demo={false}
+      onHuman={setHuman}
+      onLogout={async () => {
+        await logout();
+        setData(null);
+        setState('login');
+      }}
+    />
+  );
+}
+
+function Shell({
+  data,
+  demo,
+  onHuman,
+  onLogout,
+}: {
+  data: Dataset;
+  demo: boolean;
+  onHuman?: (conversationId: string, human: boolean) => Promise<void>;
+  onLogout?: () => void;
+}) {
   const route = useRoute();
   const [dark, toggleTheme] = useTheme();
   const unread = data.conversations.reduce((n, c) => n + c.unread, 0);
@@ -73,6 +164,15 @@ export function App() {
           >
             {dark ? <Sun size={17} /> : <Moon size={17} />}
           </button>
+          {onLogout && (
+            <button
+              onClick={onLogout}
+              className="inline-flex size-9 cursor-pointer items-center justify-center rounded-lg text-ink-2 transition-colors hover:bg-surface-2 lg:hidden"
+              aria-label="Sair"
+            >
+              <LogOut size={17} />
+            </button>
+          )}
         </div>
 
         <nav className="flex gap-1 px-3 pb-3 lg:flex-col lg:pb-0" aria-label="Principal">
@@ -115,13 +215,21 @@ export function App() {
             {dark ? <Sun size={17} aria-hidden /> : <Moon size={17} aria-hidden />}
             {dark ? 'Tema claro' : 'Tema escuro'}
           </button>
+          {onLogout && (
+            <button
+              onClick={onLogout}
+              className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-[13.5px] font-medium text-ink-2 transition-colors hover:bg-surface-2"
+            >
+              <LogOut size={17} aria-hidden /> Sair
+            </button>
+          )}
         </div>
       </aside>
 
       <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-        {route.page === 'overview' && <Overview data={data} />}
-        {route.page === 'conversas' && <Conversations data={data} selectedId={route.id} />}
-        {route.page === 'agenda' && <Agenda data={data} selectedId={route.id} />}
+        {route.page === 'overview' && <Overview data={data} demo={demo} />}
+        {route.page === 'conversas' && <Conversations data={data} selectedId={route.id} onHuman={onHuman} />}
+        {route.page === 'agenda' && <Agenda data={data} selectedId={route.id} demo={demo} />}
       </main>
     </div>
   );

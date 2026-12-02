@@ -37,7 +37,7 @@ function Slot({ meeting, selected, onSelect }: { meeting?: Meeting; selected: bo
   );
 }
 
-export function Agenda({ data, selectedId }: { data: Dataset; selectedId?: string }) {
+export function Agenda({ data, selectedId, demo }: { data: Dataset; selectedId?: string; demo: boolean }) {
   const firstUpcoming = data.meetings.find((m) => m.startsAt > data.now);
   const [week, setWeek] = useState(() => mondayOf(firstUpcoming?.startsAt ?? data.now));
   const [selected, setSelected] = useState<Meeting | undefined>(() => data.meetings.find((m) => m.id === selectedId) ?? firstUpcoming);
@@ -73,7 +73,7 @@ export function Agenda({ data, selectedId }: { data: Dataset; selectedId?: strin
 
   return (
     <div className="pb-10">
-      <PageHeader title="Agenda" subtitle="Reuniões que a IA marcou com você · 30 minutos cada" right={<DemoBadge />} />
+      <PageHeader title="Agenda" subtitle="Reuniões que a IA marcou com você · 30 minutos cada" right={demo ? <DemoBadge /> : undefined} />
 
       <div className="grid gap-4 px-6 lg:px-8 2xl:grid-cols-[1fr_340px]">
         <Card>
@@ -90,7 +90,7 @@ export function Agenda({ data, selectedId }: { data: Dataset; selectedId?: strin
               {fmtShortDay(days[0]!)} a {fmtShortDay(days[4]!)}
             </div>
             <div className="text-[13px] text-ink-3">
-              {inWeek.length} reuniões · {meetCount} por Meet · {inWeek.length - meetCount} por WhatsApp
+              {inWeek.length} {inWeek.length === 1 ? 'reunião' : 'reuniões'} · {meetCount} por Meet · {inWeek.length - meetCount} por WhatsApp
             </div>
             <div className="ml-auto flex items-center gap-3 text-[12px] text-ink-2">
               <span className="inline-flex items-center gap-1.5"><Video size={13} className="text-primary" aria-hidden /> Google Meet</span>

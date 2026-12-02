@@ -5,6 +5,7 @@ import { config, isAllowed } from './config.js';
 import * as db from './db.js';
 import { findPhoneByLid, parseItem, sendText, type Incoming, type WebhookBody } from './evolution.js';
 import { flushNotices, noticeIds } from './notices.js';
+import { startPanel } from './panel.js';
 import { dueReminders } from './reminders.js';
 
 const MAX_AGE_MS = 120_000;
@@ -223,8 +224,10 @@ function tick(): void {
 }
 
 const timer = setInterval(tick, TICK_MS);
-app.addHook('onClose', () => {
+const stopPanel = config.panelSessionSecret ? await startPanel(app.log) : null;
+app.addHook('onClose', async () => {
   clearInterval(timer);
+  await stopPanel?.();
   return db.closeDb();
 });
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => void app.close());

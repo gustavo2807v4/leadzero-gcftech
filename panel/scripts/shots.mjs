@@ -21,7 +21,7 @@ for (const theme of ['light', 'dark']) {
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   for (const [name, hash] of pages) {
     if (only && only !== name) continue;
-    await page.goto('http://localhost:5199/' + hash);
+    await page.goto('http://localhost:5199/demo' + hash);
     await page.waitForLoadState('networkidle');
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(600);

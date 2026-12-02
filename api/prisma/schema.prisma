@@ -69,6 +69,13 @@ model Notice {
   @@index([conversationId, kind, createdAt])
 }
 
+/// Login do painel: uma conta só (id 1). Senha guardada só como hash scrypt.
+model PanelAccount {
+  id           Int      @id @default(1)
+  passwordHash String
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+}
+
 enum MeetingFormat {
   WHATSAPP
   MEET

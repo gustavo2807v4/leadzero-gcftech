@@ -51,7 +51,7 @@ const NOTICE_KINDS = ['pedido_de_contato', 'reclamacao', 'duvida', 'negociacao',
 type NoticeKind = 'reuniao' | (typeof NOTICE_KINDS)[number];
 
 function noticeKind(kind: string): NoticeKind {
-  if (kind === 'reuniao') return 'reuniao';
+  if (kind === 'reuniao' || kind === 'lembrete') return 'reuniao';
   const reason = kind.replace(/^recado:/, '');
   return (NOTICE_KINDS as readonly string[]).includes(reason) ? (reason as NoticeKind) : 'outro';
 }
@@ -103,7 +103,8 @@ export function buildDataset(rows: Rows, now: Date) {
   // Cada aviso vira um marcador na conversa, logo depois da última mensagem anterior a ele.
   const events = new Map<number, { kind: string; label: string }>();
   for (const n of rows.notices) {
-    if (n.conversationId === null) continue;
+    // O lembrete do Gustavo não é um acontecimento da conversa.
+    if (n.conversationId === null || n.kind === 'lembrete') continue;
     const msgs = byConv.get(n.conversationId) ?? [];
     const before = msgs.findLast((m) => +m.sentAt <= +n.createdAt) ?? msgs.at(-1);
     if (!before) continue;

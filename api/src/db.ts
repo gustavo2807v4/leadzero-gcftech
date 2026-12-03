@@ -95,7 +95,7 @@ export async function bookMeeting(
     // Reunião e aviso juntos: não existe reunião sem aviso, nem aviso de reunião que não foi gravada.
     await prisma.$transaction(async (tx) => {
       if (current) {
-        await tx.meeting.update({ where: { id: current.id }, data: { startsAt: at, slot: at, ...info, remindedAt: null } });
+        await tx.meeting.update({ where: { id: current.id }, data: { startsAt: at, slot: at, ...info, remindedAt: null, ownerRemindedAt: null } });
       } else {
         await tx.meeting.create({ data: { conversationId, startsAt: at, slot: at, ...info } });
       }
@@ -144,12 +144,33 @@ export async function noticeSent(id: number): Promise<void> {
   await prisma.notice.update({ where: { id }, data: { sentAt: new Date() } });
 }
 
-/** Reuniões que começam até `until` e ainda não tiveram lembrete. */
+/** Reuniões que começam até `until` e ainda falta algum lembrete (do cliente ou do Gustavo). */
 export function meetingsToRemind(until: Date) {
   return prisma.meeting.findMany({
-    where: { remindedAt: null, slot: { gt: new Date(), lte: until } },
+    where: { OR: [{ remindedAt: null }, { ownerRemindedAt: null }], slot: { gt: new Date(), lte: until } },
     orderBy: { slot: 'asc' },
-    select: { id: true, conversationId: true, slot: true, name: true, format: true, conversation: { select: { phone: true } } },
+    select: {
+      id: true,
+      conversationId: true,
+      slot: true,
+      name: true,
+      business: true,
+      need: true,
+      format: true,
+      summary: true,
+      remindedAt: true,
+      ownerRemindedAt: true,
+      conversation: { select: { phone: true } },
+    },
+  });
+}
+
+/** Lembrete do Gustavo: marca e cria o aviso juntos, para não sair duas vezes nem se perder. */
+export async function remindOwner(id: number, slot: Date, conversationId: number, text: string): Promise<boolean> {
+  return prisma.$transaction(async (tx) => {
+    const { count } = await tx.meeting.updateMany({ where: { id, slot, ownerRemindedAt: null }, data: { ownerRemindedAt: new Date() } });
+    if (count === 1) await tx.notice.create({ data: { conversationId, kind: 'lembrete', text } });
+    return count === 1;
   });
 }
 

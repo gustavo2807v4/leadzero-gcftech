@@ -109,7 +109,7 @@ const TITLES: Record<db.NoticeKind, string> = {
   alterada: '🔁 Reunião alterada',
   cancelada: '❌ Reunião cancelada',
 };
-const FORMAT_NOTICE = {
+export const FORMAT_NOTICE = {
   WHATSAPP: 'Ligação no WhatsApp da GCF Tech',
   MEET: 'Google Meet (envie o link ao cliente antes)',
 } as const;

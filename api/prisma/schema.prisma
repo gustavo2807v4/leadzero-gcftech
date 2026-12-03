@@ -35,22 +35,24 @@ model Message {
 }
 
 model Meeting {
-  id             Int           @id @default(autoincrement())
-  conversationId Int
-  conversation   Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  startsAt       DateTime      @db.Timestamptz(3)
+  id              Int           @id @default(autoincrement())
+  conversationId  Int
+  conversation    Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  startsAt        DateTime      @db.Timestamptz(3)
   /// Igual a startsAt enquanto vale; null se cancelada. O unique impede dois leads no mesmo horário.
-  slot           DateTime?     @unique @db.Timestamptz(3)
-  name           String
-  business       String
-  need           String
-  format         MeetingFormat @default(WHATSAPP)
+  slot            DateTime?     @unique @db.Timestamptz(3)
+  name            String
+  business        String
+  need            String
+  format          MeetingFormat @default(WHATSAPP)
   /// O que a IA registrou do lead (empresa, cargo, objetivo...), uma linha por campo.
-  summary        String?
+  summary         String?
   /// Quando o lembrete foi enviado ao cliente; volta a null se a reunião mudar de horário.
-  remindedAt     DateTime?     @db.Timestamptz(3)
-  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
+  remindedAt      DateTime?     @db.Timestamptz(3)
+  /// Quando o lembrete foi para o Gustavo (NOTIFY_NUMBER); também volta a null ao remarcar.
+  ownerRemindedAt DateTime?     @db.Timestamptz(3)
+  createdAt       DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
 
   @@index([conversationId])
 }

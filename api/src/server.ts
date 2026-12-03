@@ -195,7 +195,9 @@ async function sendReminders(): Promise<void> {
   if (remindersRunning) return;
   remindersRunning = true;
   try {
-    for (const r of await dueReminders()) {
+    const { leads, owner } = await dueReminders();
+    if (owner) sendNotices();
+    for (const r of leads) {
       enqueue(
         r.number,
         async () => {

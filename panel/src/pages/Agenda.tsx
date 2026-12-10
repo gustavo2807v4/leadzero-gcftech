@@ -152,7 +152,19 @@ export function Agenda({ data, selectedId, demo }: { data: Dataset; selectedId?:
                       <Pill tone="good"><Phone size={12} aria-hidden /> WhatsApp</Pill>
                     )}
                   </div>
-                  <div className="mt-1 text-[11.5px] text-ink-3">{selected.format === 'MEET' ? 'Enviar o link antes' : 'Ligar deste número'}</div>
+                  {selected.format === 'MEET' && selected.meetLink ? (
+                    <a
+                      href={selected.meetLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={selected.meetLink}
+                      className="mt-1 block truncate text-[11.5px] font-semibold text-primary hover:underline"
+                    >
+                      Abrir no Meet ↗
+                    </a>
+                  ) : (
+                    <div className="mt-1 text-[11.5px] text-ink-3">{selected.format === 'MEET' ? 'Enviar o link antes' : 'Ligar deste número'}</div>
+                  )}
                 </div>
               </div>
               <div className="mt-4">

@@ -1,25 +1,15 @@
 import { describe, parseSlot, plain, slotWasDiscussed } from './agenda.js';
 import { askAI, type AIMessage, type ChatMessage, type OnRetry, type Tool, type ToolCall } from './ai.js';
+import { config } from './config.js';
 import * as db from './db.js';
+import { calendarBlockedSlots, forgetBusy, isCalendarBusy, syncMeeting } from './gcal.js';
+import { extractProfile, PROFILE, profileText, type Profile } from './profile.js';
 import { buildPrompt } from './prompt.js';
 
 const MAX_STEPS = 5;
 const str = { type: 'string' };
 const opt = (description: string) => ({ ...str, description: `${description}. Só se o cliente disse.` });
 
-/** Campos do registro do lead: nome do parâmetro, rótulo no aviso. */
-const PROFILE = [
-  ['empresa', 'Empresa'],
-  ['segmento', 'Segmento'],
-  ['cargo', 'Cargo'],
-  ['objetivo', 'Objetivo'],
-  ['problema', 'Problema'],
-  ['processo_atual', 'Processo atual'],
-  ['solucao_de_interesse', 'Solução de interesse'],
-  ['impacto', 'Impacto percebido'],
-  ['nivel_de_interesse', 'Nível de interesse'],
-  ['duvidas_e_objecoes', 'Dúvidas e objeções'],
-] as const;
 const profileProps = Object.fromEntries(PROFILE.map(([key, label]) => [key, opt(label)]));
 
 const tools: Tool[] = [
@@ -81,7 +71,10 @@ const CLAIMS_FORWARD = /\b(registrei|anotei|encaminhei|repassei|avisei|passei (p
 /** Afirma que há reunião marcada. Usado para barrar confirmação sem reunião de verdade. */
 const CLAIMS_BOOKING = /(está|esta|ficou|foi|fica|deixei|já)\s+(\S+\s+){0,2}(marcad|agendad|confirmad|remarcad)/i;
 
-type Issue = 'reuniao' | 'recado' | 'promessa' | 'longa';
+/** Link de reunião no texto da IA: só pode ser o que o Google Agenda criou. */
+const MEET_URL = /https?:\/\/meet\.google\.com\/[\w-]+|meet\.google\.com\/[\w-]+/gi;
+
+type Issue = 'reuniao' | 'recado' | 'promessa' | 'longa' | 'link';
 const MAX_CORRECTIONS = 2;
 const CORRECTIONS: Record<Issue, string> = {
   reuniao:
@@ -90,6 +83,8 @@ const CORRECTIONS: Record<Issue, string> = {
     '[sistema] Você disse que registrou ou encaminhou algo ao Gustavo, mas não usou encaminhar_gustavo. Se o caso pede, use a função agora; senão, não diga que registrou.',
   promessa:
     '[sistema] Reescreva sem prometer que o Gustavo vai entrar em contato, ligar, mandar mensagem ou responder, nem falar em prazo ou urgência. Se você usou encaminhar_gustavo, diga só que ficou registrado para ele ver; e ofereça marcar uma conversa.',
+  link:
+    '[sistema] Esse link do Google Meet não existe. Reescreva sem link nenhum, ou com o link exatamente como veio no resultado de marcar_reuniao.',
   longa:
     '[sistema] Mensagem longa demais para WhatsApp. Reescreva com no máximo 3 frases curtas e uma única pergunta, mantendo só o passo atual da conversa.',
 };
@@ -101,7 +96,7 @@ function isTooLong(text: string): boolean {
   return questions > 1 || sentences > 4 || text.length > 480;
 }
 
-type Outcome = { ok: boolean; result: object; fallback?: string };
+type Outcome = { ok: boolean; result: object; fallback?: string; meetLink?: string };
 const refuse = (motivo: string): Outcome => ({ ok: false, result: { ok: false, motivo } });
 
 const TITLES: Record<db.NoticeKind, string> = {
@@ -109,10 +104,14 @@ const TITLES: Record<db.NoticeKind, string> = {
   alterada: '🔁 Reunião alterada',
   cancelada: '❌ Reunião cancelada',
 };
-export const FORMAT_NOTICE = {
-  WHATSAPP: 'Ligação no WhatsApp da GCF Tech',
-  MEET: 'Google Meet (envie o link ao cliente antes)',
-} as const;
+/** Formato no aviso para o Gustavo; com a agenda ligada, o link do Meet vai sozinho ao cliente. */
+export function formatNotice(format: db.MeetingInfo['format'], meetLink?: string | null): string {
+  if (format === 'WHATSAPP') return 'Ligação no WhatsApp da GCF Tech';
+  if (meetLink) return `Google Meet: ${meetLink} (o cliente já recebeu o link)`;
+  return config.google ? 'Google Meet (o link está no evento da sua agenda e vai ao cliente)' : 'Google Meet (envie o link ao cliente antes)';
+}
+/** Espera máxima pelo link do Meet antes de confirmar ao cliente. */
+const MEET_LINK_WAIT_MS = 12_000;
 const FORMAT_SHORT = { WHATSAPP: 'ligação no WhatsApp', MEET: 'Google Meet' } as const;
 const REASONS: Record<string, string> = {
   pedido_de_contato: '🙋 Cliente quer falar com você',
@@ -132,7 +131,7 @@ function meetingNotice(
   return [
     TITLES[kind],
     `Quando: ${describe(at)}`,
-    `Formato: ${FORMAT_NOTICE[m.format]}`,
+    `Formato: ${formatNotice(m.format)}`,
     previous && `Antes: ${describe(previous.startsAt)}, ${FORMAT_SHORT[previous.format]}`,
     `Cliente: ${m.name}`,
     `Negócio: ${m.business}`,
@@ -145,7 +144,26 @@ function meetingNotice(
     .join('\n');
 }
 
-async function runTool(call: ToolCall, conversationId: number, chat: ChatMessage[]): Promise<Outcome> {
+export type ToolHooks = { onCalendarError: (err: unknown) => void };
+
+/** Sincroniza com o Google Agenda e devolve o link do Meet, sem segurar a resposta além do limite. */
+async function syncAndLink(conversationId: number, hooks: ToolHooks): Promise<string | null> {
+  const meeting = await db.currentMeeting(conversationId);
+  if (!meeting || !config.google) return null;
+  const sync = syncMeeting(meeting.id).then(
+    () => db.meetLinkOf(meeting.id),
+    (err: unknown) => {
+      hooks.onCalendarError(err);
+      return null;
+    },
+  );
+  void sync.then(forgetBusy);
+  if (meeting.format !== 'MEET') return null;
+  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), MEET_LINK_WAIT_MS).unref());
+  return Promise.race([sync, timeout]);
+}
+
+async function runTool(call: ToolCall, conversationId: number, chat: ChatMessage[], hooks: ToolHooks): Promise<Outcome> {
   let args: Record<string, unknown>;
   try {
     args = (JSON.parse(call.function.arguments || '{}') ?? {}) as Record<string, unknown>;
@@ -156,8 +174,9 @@ async function runTool(call: ToolCall, conversationId: number, chat: ChatMessage
     const value = args[key];
     return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
   };
-  const profile = PROFILE.map(([key, label]) => field(key) && `${label}: ${field(key)}`).filter(Boolean);
-  const summary = profile.length ? profile.join('\n') : null;
+  const fromTool: Profile = Object.fromEntries(PROFILE.map(([key]) => [key, field(key)]).filter(([, v]) => v));
+  // A ficha completa vem de uma leitura separada da conversa: na função a IA costuma mandar quase nada.
+  const fullSummary = async () => profileText(fromTool, await extractProfile(chat));
 
   if (call.function.name === 'encaminhar_gustavo') {
     const motivo = field('motivo');
@@ -167,6 +186,7 @@ async function runTool(call: ToolCall, conversationId: number, chat: ChatMessage
     const meeting = await db.currentMeeting(conversationId);
     const nome = field('nome') || meeting?.name;
     const negocio = field('negocio') || meeting?.business;
+    const summary = meeting?.summary ?? (await fullSummary());
     const created = await db.addNotice(conversationId, `recado:${motivo}`, (phone) =>
       [
         REASONS[motivo],
@@ -187,8 +207,11 @@ async function runTool(call: ToolCall, conversationId: number, chat: ChatMessage
   }
 
   if (call.function.name === 'cancelar_reuniao') {
+    const before = await db.currentMeeting(conversationId);
     const ok = await db.cancelMeeting(conversationId, (m, phone) => meetingNotice('cancelada', m, phone, m.startsAt));
     if (!ok) return refuse('não há reunião marcada');
+    // Apaga o evento da agenda em segundo plano; se falhar, a rodada periódica tenta de novo.
+    if (before && config.google) syncMeeting(before.id).then(forgetBusy, hooks.onCalendarError);
     return { ok, result: { ok }, fallback: 'Sua reunião foi cancelada. Se quiser marcar de novo, é só me chamar.' };
   }
   if (call.function.name !== 'marcar_reuniao') return refuse('função desconhecida');
@@ -216,27 +239,46 @@ async function runTool(call: ToolCall, conversationId: number, chat: ChatMessage
     return refuse('o cliente não disse o nome; pergunte como ele se chama');
   }
 
+  // Compromisso pessoal do Gustavo no Google Agenda.
+  if (!sameSlot && (await isCalendarBusy(slot.at, hooks.onCalendarError))) {
+    forgetBusy();
+    return refuse('horário já ocupado; ofereça outro');
+  }
+
   // Ao remarcar, negócio, necessidade e resumo continuam os da reunião: a IA tende a reescrevê-los mais vagos.
   const info = current
-    ? { name, business: current.business, need: current.need, format, summary: current.summary ?? summary }
-    : { name, business, need, format, summary };
+    ? { name, business: current.business, need: current.need, format, summary: current.summary ?? (await fullSummary()) }
+    : { name, business, need, format, summary: await fullSummary() };
   const status = await db.bookMeeting(conversationId, slot.at, info, (kind, phone, previous) =>
     meetingNotice(kind, info, phone, slot.at, previous),
   );
   if (status === 'ocupado') return refuse('horário já ocupado; ofereça outro');
+  const link = status === 'mesma' ? await db.currentMeeting(conversationId).then((m) => m?.meetLink ?? null) : await syncAndLink(conversationId, hooks);
   const quando = describe(slot.at);
   const comoSera =
-    format === 'MEET'
-      ? 'O Gustavo vai te mandar o link do Google Meet aqui pelo WhatsApp antes da reunião.'
-      : 'O Gustavo vai te ligar aqui pelo WhatsApp, deste mesmo número.';
+    format === 'WHATSAPP'
+      ? 'O Gustavo vai te ligar aqui pelo WhatsApp, deste mesmo número.'
+      : link
+        ? `O link do Google Meet é ${link} e ele vai de novo no lembrete, antes da reunião.`
+        : config.google
+          ? 'O link do Google Meet chega aqui pelo WhatsApp antes da reunião.'
+          : 'O Gustavo vai te mandar o link do Google Meet aqui pelo WhatsApp antes da reunião.';
   return {
     ok: true,
-    result: { ok: true, situacao: status, quando, formato: field('formato').toLowerCase(), avise_o_cliente: comoSera },
+    result: {
+      ok: true,
+      situacao: status,
+      quando,
+      formato: field('formato').toLowerCase(),
+      avise_o_cliente: comoSera,
+      ...(link && { link_do_meet: link }),
+    },
     fallback: `Reunião marcada para ${quando}! ${comoSera}`,
+    ...(link && { meetLink: link }),
   };
 }
 
-export type Hooks = {
+export type Hooks = ToolHooks & {
   onRetry: OnRetry;
   onTool: (name: string, ok: boolean) => void;
   isHuman: () => Promise<boolean>;
@@ -246,10 +288,14 @@ export type Hooks = {
 export async function answer(conversationId: number, chat: ChatMessage[], hooks: Hooks): Promise<string | null> {
   const meeting = await db.currentMeeting(conversationId);
   const messages: ChatMessage[] = [
-    { role: 'system', content: buildPrompt(new Date(), await db.takenSlots(), meeting) },
+    {
+      role: 'system',
+      content: buildPrompt(new Date(), [...(await db.takenSlots()), ...(await calendarBlockedSlots(new Date(), hooks.onCalendarError))], meeting),
+    },
     ...chat,
   ];
   let fallback: string | undefined;
+  let meetLink: string | undefined;
   let forwarded = false;
   let corrections = 0;
 
@@ -267,8 +313,9 @@ export async function answer(conversationId: number, chat: ChatMessage[], hooks:
       if (await hooks.isHuman()) return null;
       messages.push(reply);
       for (const call of reply.tool_calls) {
-        const outcome = await runTool(call, conversationId, chat);
+        const outcome = await runTool(call, conversationId, chat, hooks);
         fallback = outcome.fallback ?? fallback;
+        meetLink = outcome.meetLink ?? meetLink;
         if (call.function.name === 'encaminhar_gustavo' && outcome.ok) forwarded = true;
         hooks.onTool(call.function.name, outcome.ok);
         messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(outcome.result) });
@@ -278,9 +325,14 @@ export async function answer(conversationId: number, chat: ChatMessage[], hooks:
 
     const text = reply.content!.trim();
     // Com reunião marcada de verdade, o Gustavo vai ligar mesmo: aí a frase não é promessa falsa.
-    const hasMeeting = !!fallback || !!(await db.currentMeeting(conversationId));
+    const current = await db.currentMeeting(conversationId);
+    const hasMeeting = !!fallback || !!current;
+    const knownLinks = [meetLink, current?.meetLink].filter(Boolean).map((l) => l!.replace(/^https?:\/\//, '').toLowerCase());
+    const badLink = (text.match(MEET_URL) ?? []).some((l) => !knownLinks.includes(l.replace(/^https?:\/\//, '').toLowerCase()));
     const issue: Issue | null =
-      CLAIMS_BOOKING.test(text) && !hasMeeting
+      badLink
+        ? 'link'
+        : CLAIMS_BOOKING.test(text) && !hasMeeting
         ? 'reuniao'
         : CLAIMS_FORWARD.test(text) && !forwarded && !hasMeeting
           ? 'recado'
@@ -289,10 +341,14 @@ export async function answer(conversationId: number, chat: ChatMessage[], hooks:
           : isTooLong(text)
             ? 'longa'
             : null;
-    if (!issue) return text;
+    // O link real tem de chegar ao cliente, mesmo que a IA o tenha deixado de fora.
+    const withLink = (t: string) => (meetLink && !t.includes(meetLink) ? `${t}\n\nLink do Google Meet: ${meetLink}` : t);
+    if (!issue) return withLink(text);
     if (corrections >= MAX_CORRECTIONS) {
       // Texto longo ainda serve; mentira não: vai uma frase neutra.
-      if (issue === 'longa') return text;
+      if (issue === 'longa') return withLink(text);
+      // Link inventado nunca sai: vai a confirmação pronta (que já tem o link certo) ou o texto sem ele.
+      if (issue === 'link') return fallback ?? withLink(text.replace(MEET_URL, '').replace(/[ \t]{2,}/g, ' ').replace(/\s+([.,!?])/g, '$1').trim());
       if (issue === 'reuniao') return 'Para eu marcar sua conversa com o Gustavo, qual dia e horário ficam melhores para você?';
       if (issue === 'recado') return 'Quer que eu deixe isso registrado para o Gustavo?';
       return forwarded

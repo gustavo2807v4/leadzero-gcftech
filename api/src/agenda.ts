@@ -22,7 +22,7 @@ const localTime = (d: Date) => timeFmt.format(d);
 export const describe = (d: Date) => `${dayFmt.format(d)} às ${timeFmt.format(d)}`;
 
 /** Converte data e hora de Brasília em instante, mesmo que volte a existir horário de verão. */
-function toInstant(date: string, time: string): Date | null {
+export function toInstant(date: string, time: string): Date | null {
   const utc = new Date(`${date}T${time}:00Z`);
   // Recusa datas como 30/02, que o JavaScript empurraria para março.
   if (Number.isNaN(utc.getTime()) || utc.toISOString().slice(0, 10) !== date) return null;
@@ -108,6 +108,27 @@ export function parseSlot(date: string, time: string, now: Date): Slot {
   return { ok: true, at };
 }
 
+/** Inícios possíveis num dia: "09:00" ... "11:30", "13:30" ... "19:30". */
+const DAY_STARTS = Array.from({ length: (CLOSE_MIN - OPEN_MIN) / SLOT_MIN }, (_, i) => OPEN_MIN + i * SLOT_MIN)
+  .filter((min) => min + SLOT_MIN <= CLOSE_MIN && !(min < LUNCH_END_MIN && min + SLOT_MIN > LUNCH_START_MIN))
+  .map((min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`);
+
+export const SLOT_MS = SLOT_MIN * 60_000;
+/** Janela em que alguém pode marcar: de amanhã até o limite de dias. */
+export const BOOKING_WINDOW_MS = (MAX_DAYS_AHEAD + 2) * DAY_MS;
+
+/** Todos os horários marcáveis de amanhã até o limite (dias úteis, sem feriado). */
+export function bookableSlots(now: Date): Date[] {
+  const today = isoDate(now);
+  const out: Date[] = [];
+  for (let i = 1; i <= MAX_DAYS_AHEAD; i++) {
+    const date = addDays(today, i);
+    if (isWeekend(date) || holiday(date)) continue;
+    for (const time of DAY_STARTS) out.push(toInstant(date, time)!);
+  }
+  return out;
+}
+
 /** Dias úteis à frente com os horários já ocupados, para o prompt. */
 export function listDays(now: Date, taken: Date[]): string {
   const today = isoDate(now);
@@ -121,8 +142,9 @@ export function listDays(now: Date, taken: Date[]): string {
       lines.push(`- ${label} (${date}): ${off === 'folga' ? 'Gustavo de folga' : `feriado (${off})`}, sem reuniões`);
       continue;
     }
-    const busy = taken.filter((t) => isoDate(t) === date).map(localTime).sort();
-    lines.push(`- ${label} (${date}): ${busy.length ? `ocupado ${busy.join(', ')}` : 'livre'}`);
+    const busy = [...new Set(taken.filter((t) => isoDate(t) === date).map(localTime))].sort();
+    const free = busy.length >= DAY_STARTS.length ? 'sem horários livres' : busy.length ? `ocupado ${busy.join(', ')}` : 'livre';
+    lines.push(`- ${label} (${date}): ${free}`);
   }
   return lines.join('\n');
 }

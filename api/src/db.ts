@@ -95,7 +95,10 @@ export async function bookMeeting(
     // Reunião e aviso juntos: não existe reunião sem aviso, nem aviso de reunião que não foi gravada.
     await prisma.$transaction(async (tx) => {
       if (current) {
-        await tx.meeting.update({ where: { id: current.id }, data: { startsAt: at, slot: at, ...info, remindedAt: null, ownerRemindedAt: null } });
+        await tx.meeting.update({
+          where: { id: current.id },
+          data: { startsAt: at, slot: at, ...info, remindedAt: null, ownerRemindedAt: null, calendarSyncedAt: null },
+        });
       } else {
         await tx.meeting.create({ data: { conversationId, startsAt: at, slot: at, ...info } });
       }
@@ -116,7 +119,7 @@ export async function cancelMeeting(
   if (!current) return false;
   const text = notice(current, await phoneOf(conversationId));
   await prisma.$transaction([
-    prisma.meeting.update({ where: { id: current.id }, data: { slot: null } }),
+    prisma.meeting.update({ where: { id: current.id }, data: { slot: null, calendarSyncedAt: null } }),
     prisma.notice.create({ data: { conversationId, kind: 'reuniao', text } }),
   ]);
   return true;
@@ -158,6 +161,7 @@ export function meetingsToRemind(until: Date) {
       need: true,
       format: true,
       summary: true,
+      meetLink: true,
       remindedAt: true,
       ownerRemindedAt: true,
       conversation: { select: { phone: true } },
@@ -191,7 +195,19 @@ export async function panelRows() {
     prisma.conversation.findMany({ select: { id: true, phone: true, name: true, humanUntil: true, createdAt: true } }),
     prisma.message.findMany({ select: { id: true, conversationId: true, author: true, text: true, sentAt: true } }),
     prisma.meeting.findMany({
-      select: { id: true, conversationId: true, startsAt: true, slot: true, name: true, business: true, need: true, format: true, summary: true, createdAt: true },
+      select: {
+        id: true,
+        conversationId: true,
+        startsAt: true,
+        slot: true,
+        name: true,
+        business: true,
+        need: true,
+        format: true,
+        summary: true,
+        meetLink: true,
+        createdAt: true,
+      },
     }),
     prisma.notice.findMany({ select: { id: true, conversationId: true, kind: true, text: true, createdAt: true } }),
   ]);
@@ -209,4 +225,51 @@ export async function setPanelPassword(passwordHash: string): Promise<void> {
 
 export async function conversationExists(id: number): Promise<boolean> {
   return !!(await prisma.conversation.findUnique({ where: { id }, select: { id: true } }));
+}
+
+/** Reuniões cuja agenda precisa ser atualizada: futuras, ou canceladas que ainda têm evento. */
+export async function meetingsToSync(): Promise<number[]> {
+  const rows = await prisma.meeting.findMany({
+    where: { calendarSyncedAt: null, OR: [{ slot: { gt: new Date() } }, { slot: null, calendarEventId: { not: null } }] },
+    orderBy: { id: 'asc' },
+    select: { id: true },
+  });
+  return rows.map((r) => r.id);
+}
+
+export function meetingForSync(id: number) {
+  return prisma.meeting.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      slot: true,
+      name: true,
+      business: true,
+      need: true,
+      format: true,
+      summary: true,
+      calendarEventId: true,
+      meetLink: true,
+      calendarSyncedAt: true,
+      updatedAt: true,
+      conversation: { select: { phone: true } },
+    },
+  });
+}
+
+/**
+ * Grava o evento. Só dá a agenda por atualizada se a reunião não mudou durante a sincronização;
+ * se mudou, guarda o evento e a próxima rodada sincroniza de novo.
+ */
+export async function calendarSynced(id: number, readAt: Date, eventId: string | null, meetLink: string | null): Promise<void> {
+  const { count } = await prisma.meeting.updateMany({
+    where: { id, updatedAt: readAt },
+    data: { calendarEventId: eventId, meetLink, calendarSyncedAt: new Date() },
+  });
+  if (!count) await prisma.meeting.update({ where: { id }, data: { calendarEventId: eventId, meetLink } });
+}
+
+export async function meetLinkOf(id: number): Promise<string | null> {
+  const row = await prisma.meeting.findUnique({ where: { id }, select: { meetLink: true } });
+  return row?.meetLink ?? null;
 }

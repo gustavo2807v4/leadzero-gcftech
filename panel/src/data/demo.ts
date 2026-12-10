@@ -337,7 +337,9 @@ export function buildDemo(): Dataset {
     add({ id, name, phone, business, segment, stage }, ago, lines);
   });
 
-  for (const m of meetings) {
+  for (const [i, m] of meetings.entries()) {
+    // Link fictício, no formato dos que o Google Agenda cria.
+    if (m.format === 'MEET') m.meetLink = `https://meet.google.com/${['qtv', 'hmr', 'bzk', 'wpe'][i % 4]}-${['xnad', 'kfro', 'pmtu'][i % 3]}-${['ycw', 'gse', 'lob'][i % 3]}`;
     notices.push({
       id: `n-${m.id}`,
       conversationId: m.conversationId,

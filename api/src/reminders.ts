@@ -1,27 +1,29 @@
 import { canRemindNow, localHour, REMINDER_MS } from './agenda.js';
-import { FORMAT_NOTICE } from './assistant.js';
+import { formatNotice } from './assistant.js';
 import * as db from './db.js';
 
 export type Reminder = { meetingId: number; conversationId: number; number: string; text: string };
 
 /** Texto fixo, sem IA: o lembrete precisa sair certo mesmo se a IA estiver fora. */
-export function reminderText(m: { name: string; slot: Date; format: 'WHATSAPP' | 'MEET' }): string {
+export function reminderText(m: { name: string; slot: Date; format: 'WHATSAPP' | 'MEET'; meetLink?: string | null }): string {
   const first = m.name.trim().split(/\s+/)[0] ?? '';
   const how =
-    m.format === 'MEET'
-      ? 'pelo Google Meet. O Gustavo te manda o link por aqui antes de começar.'
-      : 'por ligação aqui no WhatsApp, deste mesmo número.';
-  return `Oi${first ? `, ${first}` : ''}! Passando para lembrar da sua conversa com o Gustavo hoje às ${localHour(m.slot)}, ${how} Se precisar remarcar, é só me avisar por aqui.`;
+    m.format === 'WHATSAPP'
+      ? 'por ligação aqui no WhatsApp, deste mesmo número.'
+      : m.meetLink
+        ? `pelo Google Meet. O link é este:\n${m.meetLink}\n`
+        : 'pelo Google Meet. O Gustavo te manda o link por aqui antes de começar.';
+  return `Oi${first ? `, ${first}` : ''}! Passando para lembrar da sua conversa com o Gustavo hoje às ${localHour(m.slot)}, ${how}${how.endsWith('\n') ? '' : ' '}Se precisar remarcar, é só me avisar por aqui.`;
 }
 
 /** Lembrete para o Gustavo, no mesmo formato dos avisos de reunião. */
 export function ownerReminderText(
-  m: { name: string; business: string; need: string; summary: string | null; slot: Date; format: 'WHATSAPP' | 'MEET' },
+  m: { name: string; business: string; need: string; summary: string | null; slot: Date; format: 'WHATSAPP' | 'MEET'; meetLink?: string | null },
   phone: string,
 ): string {
   return [
     `⏰ Lembrete: reunião hoje às ${localHour(m.slot)}`,
-    `Formato: ${FORMAT_NOTICE[m.format]}`,
+    `Formato: ${formatNotice(m.format, m.meetLink)}`,
     `Cliente: ${m.name}`,
     `Negócio: ${m.business}`,
     `Precisa de: ${m.need}`,

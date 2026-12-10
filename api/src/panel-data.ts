@@ -19,6 +19,7 @@ export type Rows = {
     need: string;
     format: Format;
     summary: string | null;
+    meetLink?: string | null;
     createdAt: Date;
   }[];
   notices: { id: number; conversationId: number | null; kind: string; text: string; createdAt: Date }[];
@@ -91,7 +92,12 @@ function responseSeconds(threads: Rows['messages'][], from: number, to: number):
   return gaps.length ? Math.round((gaps.reduce((a, b) => a + b, 0) / gaps.length / 1000) * 10) / 10 : 0;
 }
 
-export function buildDataset(rows: Rows, now: Date) {
+export function buildDataset(rows: Rows, now: Date, internalNumbers: string[] = []) {
+  // Números internos (teste/equipe): a conversa aparece só no filtro "Teste" e fica fora de toda métrica.
+  const internalPhones = new Set(internalNumbers);
+  const internalIds = new Set(rows.conversations.filter((c) => internalPhones.has(c.phone)).map((c) => c.id));
+  const isInternal = (conversationId: number) => internalIds.has(conversationId);
+
   const byConv = new Map<number, Rows['messages']>();
   for (const m of [...rows.messages].sort((a, b) => a.id - b.id)) {
     byConv.set(m.conversationId, [...(byConv.get(m.conversationId) ?? []), m]);
@@ -124,6 +130,7 @@ export function buildDataset(rows: Rows, now: Date) {
       return {
         id: String(c.id),
         phone: c.phone,
+        internal: isInternal(c.id),
         name: meeting?.name ?? c.name ?? `Contato ${c.phone.slice(-4)}`,
         business: meeting?.business ?? '',
         segment: summary.Segmento ?? '',
@@ -141,6 +148,7 @@ export function buildDataset(rows: Rows, now: Date) {
     .sort((a, b) => +b.messages.at(-1)!.sentAt - +a.messages.at(-1)!.sentAt);
 
   const meetings = active
+    .filter((m) => !isInternal(m.conversationId))
     .map((m) => ({
       id: String(m.id),
       conversationId: String(m.conversationId),
@@ -150,11 +158,12 @@ export function buildDataset(rows: Rows, now: Date) {
       business: m.business,
       need: m.need,
       summary: parseSummary(m.summary),
+      meetLink: m.meetLink,
     }))
     .sort((a, b) => +a.startsAt - +b.startsAt);
 
   const notices = rows.notices
-    .filter((n) => n.conversationId !== null)
+    .filter((n) => n.conversationId !== null && !isInternal(n.conversationId))
     .map((n) => ({ id: String(n.id), conversationId: String(n.conversationId), kind: noticeKind(n.kind), ...splitNotice(n.text), createdAt: n.createdAt }))
     .sort((a, b) => +b.createdAt - +a.createdAt);
 
@@ -162,17 +171,17 @@ export function buildDataset(rows: Rows, now: Date) {
   const days = Array.from({ length: PERIOD_DAYS }, (_, i) => new Date(+now - (PERIOD_DAYS - 1 - i) * DAY));
   const keys = days.map((d) => isoDay.format(d));
   const count = (dates: Date[], key: string) => dates.filter((d) => isoDay.format(d) === key).length;
-  const created = rows.conversations.map((c) => c.createdAt);
-  const booked = rows.meetings.map((m) => m.createdAt);
+  const created = rows.conversations.filter((c) => !isInternal(c.id)).map((c) => c.createdAt);
+  const booked = rows.meetings.filter((m) => !isInternal(m.conversationId)).map((m) => m.createdAt);
   const daily = days.map((day, i) => ({ day, leads: count(created, keys[i]!), meetings: count(booked, keys[i]!) }));
 
   const start = +now - PERIOD_DAYS * DAY;
   const prevStart = start - PERIOD_DAYS * DAY;
   const inPeriod = (d: Date, from: number, to: number) => +d >= from && +d < to;
-  const periodConvs = rows.conversations.filter((c) => inPeriod(c.createdAt, start, +now + 1));
+  const periodConvs = rows.conversations.filter((c) => !isInternal(c.id) && inPeriod(c.createdAt, start, +now + 1));
   const ids = new Set(periodConvs.map((c) => c.id));
   const customerCount = (id: number) => (byConv.get(id) ?? []).filter((m) => m.author === 'CUSTOMER').length;
-  const threads = [...byConv.values()];
+  const threads = [...byConv.entries()].filter(([id]) => !isInternal(id)).map(([, msgs]) => msgs);
 
   return {
     now,
@@ -189,8 +198,8 @@ export function buildDataset(rows: Rows, now: Date) {
     aiResponseSeconds: responseSeconds(threads, start, +now + 1),
     afterHoursShare: periodConvs.length ? periodConvs.filter((c) => afterHours(c.createdAt)).length / periodConvs.length : 0,
     previous: {
-      leads: rows.conversations.filter((c) => inPeriod(c.createdAt, prevStart, start)).length,
-      meetings: rows.meetings.filter((m) => inPeriod(m.createdAt, prevStart, start)).length,
+      leads: rows.conversations.filter((c) => !isInternal(c.id) && inPeriod(c.createdAt, prevStart, start)).length,
+      meetings: rows.meetings.filter((m) => !isInternal(m.conversationId) && inPeriod(m.createdAt, prevStart, start)).length,
       aiResponseSeconds: responseSeconds(threads, prevStart, start),
     },
   };

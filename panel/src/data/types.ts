@@ -20,6 +20,8 @@ export type Meeting = {
   business: string;
   need: string;
   summary: Record<string, string>;
+  /** Criado pelo Google Agenda quando a reunião é no Meet. */
+  meetLink?: string | null;
 };
 
 export type NoticeKind = 'reuniao' | 'pedido_de_contato' | 'reclamacao' | 'duvida' | 'negociacao' | 'outro';
@@ -37,6 +39,8 @@ export type Stage = 'novo' | 'qualificando' | 'convidado' | 'reuniao' | 'sem_int
 export type Conversation = {
   id: string;
   phone: string;
+  /** Número de teste/equipe: aparece só no filtro "Teste" e fica fora das métricas. */
+  internal?: boolean;
   name: string;
   business: string;
   segment: string;

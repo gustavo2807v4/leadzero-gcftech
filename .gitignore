@@ -8,3 +8,5 @@ dist/
 
 # Cliente Prisma gerado no build
 api/generated/
+# Tokens gerados localmente (ex.: scripts/google-auth.mjs)
+*.env

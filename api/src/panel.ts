@@ -59,7 +59,7 @@ export async function startPanel(log: { info: (o: object, m: string) => void }):
 
   app.get('/api/data', async (req, res) => {
     if (!(await authed(req))) return res.code(401).send({ ok: false });
-    return buildDataset(await db.panelRows(), new Date());
+    return buildDataset(await db.panelRows(), new Date(), config.internalNumbers);
   });
 
   // Mesmo efeito de #humano (12h, como uma resposta da equipe) e #ia na conversa.

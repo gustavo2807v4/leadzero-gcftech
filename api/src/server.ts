@@ -4,6 +4,7 @@ import { answer } from './assistant.js';
 import { config, isAllowed } from './config.js';
 import * as db from './db.js';
 import { findPhoneByLid, parseItem, sendText, type Incoming, type WebhookBody } from './evolution.js';
+import { syncPending } from './gcal.js';
 import { flushNotices, noticeIds } from './notices.js';
 import { startPanel } from './panel.js';
 import { dueReminders } from './reminders.js';
@@ -28,6 +29,16 @@ function logError(number: string | null, err: unknown, msg: string): void {
   const own = ['Error', 'TypeError', 'TimeoutError'].includes(e?.name ?? '');
   const reason = own ? (e?.message ?? '').slice(0, 120) : `${e?.name ?? 'erro'} ${e?.code ?? ''}`.trim();
   app.log.error({ to: number && mask(number), reason }, msg);
+}
+
+/** Erro do Google Agenda: o mesmo motivo vai ao log no máximo a cada 10 minutos. */
+const calendarErrors = new Map<string, number>();
+function calendarError(err: unknown): void {
+  const e = err as { name?: string; message?: string } | null;
+  const reason = (e?.message ?? e?.name ?? 'erro').slice(0, 120);
+  if (Date.now() - (calendarErrors.get(reason) ?? 0) < 10 * 60_000) return;
+  calendarErrors.set(reason, Date.now());
+  app.log.error({ reason }, 'falha no Google Agenda (a conversa segue sem ele)');
 }
 
 /** Monta o histórico deixando por último o que o cliente disse e ainda não foi respondido. */
@@ -82,6 +93,7 @@ async function reply(number: string, conversationId: number): Promise<void> {
       onRetry: (info) => app.log.warn({ to: mask(number), ...info }, 'IA falhou, nova tentativa'),
       onTool: (tool, ok) => app.log.info({ to: mask(number), tool, ok }, 'função executada'),
       isHuman: () => db.isHumanMode(conversationId),
+      onCalendarError: calendarError,
     });
   } finally {
     // Mesmo se a resposta falhar, uma reunião já gravada precisa ser avisada.
@@ -219,10 +231,26 @@ async function sendReminders(): Promise<void> {
   }
 }
 
+/** Leva para o Google Agenda o que ainda não foi (marcações, remarcações, cancelamentos). */
+let calendarRunning = false;
+async function syncCalendar(): Promise<void> {
+  if (calendarRunning) return;
+  calendarRunning = true;
+  try {
+    const synced = await syncPending(calendarError);
+    if (synced) app.log.info({ synced }, 'agenda atualizada');
+  } catch (err) {
+    calendarError(err);
+  } finally {
+    calendarRunning = false;
+  }
+}
+
 function tick(): void {
   // Reenvia avisos que falharam, inclusive depois de um reinício.
   sendNotices();
-  void sendReminders();
+  // Agenda antes dos lembretes: um link do Meet criado agora já vai no lembrete.
+  void syncCalendar().then(sendReminders);
 }
 
 const timer = setInterval(tick, TICK_MS);

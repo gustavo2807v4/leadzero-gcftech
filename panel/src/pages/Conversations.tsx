@@ -9,6 +9,7 @@ const FILTERS = [
   { key: 'ia', label: 'IA atendendo' },
   { key: 'humano', label: 'Você assumiu' },
   { key: 'reuniao', label: 'Com reunião' },
+  { key: 'interno', label: 'Teste' },
 ] as const;
 type Filter = (typeof FILTERS)[number]['key'];
 
@@ -42,6 +43,9 @@ export function Conversations({
     const q = query.trim().toLowerCase();
     return data.conversations.filter((c) => {
       if (q && !`${c.name} ${c.business}`.toLowerCase().includes(q)) return false;
+      // Conversas de teste só aparecem no filtro "Teste"; nos demais, ficam de fora.
+      if (c.internal) return filter === 'interno';
+      if (filter === 'interno') return false;
       if (filter === 'ia') return !isHuman(c);
       if (filter === 'humano') return isHuman(c);
       if (filter === 'reuniao') return c.stage === 'reuniao';

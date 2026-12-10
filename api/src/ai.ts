@@ -71,6 +71,51 @@ async function callAI(messages: ChatMessage[], tools: Tool[]): Promise<AIMessage
   return message;
 }
 
+/**
+ * Resposta em JSON, sem ferramentas: usada para extrair dados de um texto.
+ * Uma tentativa extra em falha passageira; null se não deu (quem chama segue sem).
+ */
+export async function askJSON(
+  system: string,
+  user: string,
+  schema: object,
+  model = config.aiSummaryModel,
+): Promise<Record<string, unknown> | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(`${config.aiBaseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${config.aiApiKey}` },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+          ],
+          temperature: 0,
+          max_completion_tokens: 2048,
+          response_format: { type: 'json_schema', json_schema: { name: 'dados', schema } },
+          ...(config.aiReasoningEffort && { reasoning_effort: config.aiReasoningEffort }),
+        }),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (res.status === 429 || res.status >= 500) throw new TemporaryError(`IA HTTP ${res.status}`);
+      if (!res.ok) return null;
+      const data = (await res.json()) as { choices?: { message?: { content?: string | null } }[] };
+      const text = data.choices?.[0]?.message?.content?.trim() ?? '';
+      // Alguns modelos ainda embrulham em ```json mesmo com response_format.
+      const json = text.replace(/^```(?:json)?\s*|\s*```$/g, '');
+      const parsed: unknown = JSON.parse(json);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    } catch (err) {
+      const temporary = err instanceof TemporaryError || (err instanceof Error && ['TimeoutError', 'TypeError'].includes(err.name));
+      if (!temporary || attempt) return null;
+      await sleep(RETRY_DELAYS_MS[0]!);
+    }
+  }
+  return null;
+}
+
 /** Qualquer provedor com endpoint compatível com OpenAI (Gemini, Groq...). */
 export async function askAI(messages: ChatMessage[], tools: Tool[], onRetry: OnRetry): Promise<AIMessage> {
   for (let attempt = 0; ; attempt++) {
